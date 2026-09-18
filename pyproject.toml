@@ -1,0 +1,74 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vla_flow_robustness"
+version = "0.1.0"
+description = "Robustness bound on VLA models with flow matching."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+
+dependencies = [
+    "torch>=2.7,<2.12",
+    "torchvision>=0.22",
+    "transformers>=5.5,<5.6",
+    "huggingface_hub",
+    "numpy>=2.0,<2.3",
+    "lerobot[pi,dataset,training,libero]==0.6.1",
+    "torchcodec==0.3.0",
+    "mujoco>=3.6,<3.9",
+    "opencv-python-headless>=4.9,<4.14",
+    "imageio[ffmpeg]",
+    "pillow",
+    "matplotlib",
+    "plotly>=5.20",
+    "viser>=1.1",
+    "mjviser>=0.0.14",
+    "trimesh>=4.8.3",
+    "scipy",
+    "tqdm",
+    "wandb",
+]
+
+[project.optional-dependencies]
+dev = [
+    "playwright",
+    "pytest",
+    "pytest-cov",
+    "ruff",
+    "datasets",
+    "ipykernel",
+]
+
+[project.urls]
+Repository = "https://github.com/mht3/vla_flow_robustness"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["jlens_vla*"]
+
+[tool.setuptools.package-data]
+"jlens_vla.vis" = ["data/*"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+# `l` is the layer index throughout, following jlens (E741).
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "E741"]
+
+[tool.ruff.lint.per-file-ignores]
+# Vendored from anthropics/jacobian-lens -- keep diffs against upstream minimal.
+"src/jlens_vla/_vendor/*" = ["ALL"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "gpu: requires a CUDA device and the pi0.5 weights",
+    "sim: requires the LIBERO simulator (hf-libero, robosuite, MuJoCo/EGL)",
+    "slow: takes more than a few seconds",
+]
