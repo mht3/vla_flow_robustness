@@ -36,9 +36,8 @@ pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorc
 
 ```sh
 pip install -e ".[dev]"
-pip uninstall -y opencv-python && pip install "opencv-python-headless>=4.9,<4.14"
 
-
+# TODO: update this for our setting
 python -m jlens_vla.scripts.setup_libero
 ```
 
