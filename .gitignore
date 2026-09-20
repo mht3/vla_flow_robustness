@@ -217,3 +217,11 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
+
+# vla_flow_robustness: checkpoints, run outputs, compact figure data, figures
+models/*
+!models/README.md
+data/*
+!data/README.md
+results/
+figures/

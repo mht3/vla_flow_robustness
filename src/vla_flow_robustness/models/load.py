@@ -1,0 +1,48 @@
+"""Load a pi0.5 LeRobot checkpoint (local folder or Hub id) as a frozen Policy."""
+
+import os
+from pathlib import Path
+
+import torch
+from lerobot.configs.policies import PreTrainedConfig
+from lerobot.policies.factory import get_policy_class, make_pre_post_processors
+
+from .pi05 import Policy
+
+DEFAULT_CHECKPOINT = Path(__file__).resolve().parents[3] / "models" / "pi05_libero_expert_050000"
+
+
+def exact_numerics():
+    """Bit-reproducible float32: no TF32, highest matmul precision, deterministic kernels.
+
+    CUBLAS_WORKSPACE_CONFIG only takes effect if set before CUDA initializes, so call this first.
+    """
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    torch.set_float32_matmul_precision("highest")
+    torch.use_deterministic_algorithms(True, warn_only=True)
+
+
+def load_policy(checkpoint=DEFAULT_CHECKPOINT, dtype="float32", device="cuda", n_action_steps=10):
+    """A frozen Policy with its pre- and postprocessor. dtype None keeps the checkpoint's own (bfloat16 for ours).
+
+    n_action_steps: actions of each 50-step chunk a rollout executes before replanning (10, as in the paper, for every
+    checkpoint; lerobot/pi05_libero_finetuned ships 50). It changes rollouts only, never a predicted chunk.
+    """
+    checkpoint = str(checkpoint)
+    cfg = PreTrainedConfig.from_pretrained(checkpoint)
+    cfg.device = device
+    cfg.compile_model = False          # torch.compile would also switch TF32 on globally
+    cfg.n_action_steps = n_action_steps
+    if dtype is not None:
+        cfg.dtype = dtype
+    policy = get_policy_class(cfg.type).from_pretrained(checkpoint, config=cfg)
+    policy.eval().to(device)
+    overrides = {"device_processor": {"device": device}}
+    tokenizer = Path(checkpoint) / "tokenizer"
+    if tokenizer.is_dir():             # a shipped tokenizer avoids the gated google/paligemma-3b-pt-224 download
+        overrides["tokenizer_processor"] = {"tokenizer_name": str(tokenizer)}
+    pre, post = make_pre_post_processors(policy_cfg=cfg, pretrained_path=checkpoint,
+                                         preprocessor_overrides=overrides)
+    return Policy(policy, pre, post)
