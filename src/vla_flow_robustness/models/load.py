@@ -9,7 +9,7 @@ from lerobot.policies.factory import get_policy_class, make_pre_post_processors
 
 from .pi05 import Policy
 
-DEFAULT_CHECKPOINT = Path(__file__).resolve().parents[3] / "models" / "pi05_libero_expert_050000"
+DEFAULT_CHECKPOINT = "lerobot/pi05_libero_finetuned"               # the paper's; ships no tokenizer (README)
 
 
 def exact_numerics():

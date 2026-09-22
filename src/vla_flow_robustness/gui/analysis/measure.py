@@ -1,6 +1,6 @@
 """One paired measurement at the frame on screen (GPU), under the paper's protocol.
 
-From observations o (clean) and o' (perturbed): the executed action clouds a = Pi(z_N | o) and a' = Pi(z_N | o') from
+From observations o (clean) and o' (perturbed): the executed action clouds a = S(z_N | o) and a' = S(z_N | o') from
 the same noise draws z_0 (seed 0, the paper's pairing), an independent clean cloud from seed 1 for the Baseline (the
 paper's clean_s1), and both velocity fields on the clean executed chunk's PC1 x PC2 plane.
 """

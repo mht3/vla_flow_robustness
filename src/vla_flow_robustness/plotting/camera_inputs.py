@@ -84,9 +84,9 @@ def plot_patch(family, conds, rows, images, out):
     finish(fig, out, f"camera_inputs_{family}")
 
 
-def plot(dose, images, out):
+def plot(perturbation_scale, images, out):
     use_style(7.5, 0.7)
-    rows = {r["id"]: r for r in dose["rows"]}
+    rows = {r["id"]: r for r in perturbation_scale["rows"]}
     for family, conds in CAMERA_INPUTS.items():
         if all(c["id"] in rows for c in conds):
             (plot_patch if family.startswith("patch") else plot_family)(family, conds, rows, images, out)

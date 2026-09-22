@@ -2,7 +2,8 @@
 
     python -m vla_flow_robustness.scripts.select_frames --suite libero_object --task 5 --steps 40 --pregrasp 2
 
-Initial state 0, reset seed 1000 (the frames' BASE_SEED, trial 0). Saves frame_analysis/frames/<name>.npz for every
+Initial state --init-state (0 for the study frames; others give unseen scenes of the same task, named with an
+"_i<state>" suffix), reset seed 1000 (the frames' BASE_SEED, trial 0). Saves frame_analysis/frames/<name>.npz for every
 --steps entry (the state after that many env steps) and, with --pregrasp b, the state b steps before the first
 action that closes the gripper (LIBERO: action[6] > 0 closes). Prints the episode's outcome and the grasp step.
 """
@@ -27,6 +28,7 @@ def main():
     ap.add_argument("--task", type=int, default=5)
     ap.add_argument("--steps", default="40", help="comma list of env steps to save ('' for none)")
     ap.add_argument("--pregrasp", type=int, default=None, help="also save the state this many steps before the grasp")
+    ap.add_argument("--init-state", type=int, default=0, help="LIBERO initial state of the episode")
     ap.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
     args = ap.parse_args()
 
@@ -34,7 +36,7 @@ def main():
     policy = load_policy(args.checkpoint)
     session = LiberoSession(height=256, width=256)
     session.ensure(args.suite, args.task)
-    session.env.init_state_id = 0
+    session.env.init_state_id = args.init_state
     states = [find_sim(session.env)[0].get_state().flatten()]
 
     def on_step(step):
@@ -55,7 +57,7 @@ def main():
             raise SystemExit("the gripper never closed; no pre-grasp frame")
         wanted["pregrasp"] = close - args.pregrasp
     for tag, step in wanted.items():
-        name = f"{SHORT[args.suite]}_t{args.task}_{tag}"
+        name = f"{SHORT[args.suite]}_t{args.task}_{tag}" + (f"_i{args.init_state}" if args.init_state else "")
         np.savez(FRAMES / f"{name}.npz", suite=args.suite, task=args.task, trial=0, step=step,
                  instruction=session.task_description, sim_state=states[step])
         print(f"saved {name} (env step {step})")

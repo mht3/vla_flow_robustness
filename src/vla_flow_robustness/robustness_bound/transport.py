@@ -11,7 +11,7 @@ N_EXEC, ACTION_DIM = 10, 7
 
 
 def executed(z, steps=N_EXEC, action_dim=ACTION_DIM):
-    """Pi: the executed chunk, the first `steps` actions of the real `action_dim` coordinates, flattened.
+    """S: the executed chunk, the first `steps` actions of the real `action_dim` coordinates, flattened.
 
     Coordinates are selected before flattening; padded action dimensions never enter a distance.
     """

@@ -20,11 +20,11 @@ import numpy as np
 import torch
 
 from ..frame_analysis.clouds import frame_context, image_change, image_norm
-from ..frame_analysis.conditions import FLOW_STEP_PICKS, FLOW_STEPS
+from ..frame_analysis.conditions import FLOW_STEP_PICKS, FLOW_STEPS, SETS, coarse
 from ..frame_analysis.context import context_change, layers
 from ..frame_analysis.flow_steps import clean_trajectory, perturbed_run
 from ..frame_analysis.frame import FrameScene, StudyFrame
-from ..frame_analysis.observe import observe_condition
+from ..frame_analysis.observe import frame_rays, observe_condition
 from ..models import DEFAULT_CHECKPOINT, exact_numerics, load_policy
 from ..perturbations.patch_direction import load_directions
 from .runs import start_run
@@ -33,9 +33,14 @@ NOISE_SEED, NOISE_DRAWS = 2, 1024
 
 
 def done(entry, cond, out):
-    """A condition is finished if its stored entry holds the same definition and its npz has every row."""
+    """A condition is finished if its stored entry holds the same definition and its npz has every row.
+
+    A stored entry whose npz is missing means the condition was recorded and its output later removed, so it is not
+    finished and the run redoes it rather than failing on the absent file.
+    """
     same = entry is not None and json.loads(json.dumps(cond)).items() <= entry.items()
-    return same and "delta_hat_1" in np.load(out / f"{cond['id']}.npz").files
+    path = out / f"{cond['id']}.npz"
+    return same and path.exists() and "delta_hat_1" in np.load(path).files
 
 
 def main():
@@ -45,6 +50,8 @@ def main():
     ap.add_argument("--n", type=int, default=512)
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--directions", type=Path, default=Path("results/patches/directions.npz"))
+    ap.add_argument("--coarse", action="store_true", help="rays and patch directions at the 1-2-5 sizes only")
+    ap.add_argument("--set", choices=sorted(SETS), help="a named condition set instead (e.g. another scene of the task)")
     ap.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
     ap.add_argument("--frame", default="object_t5_step40", help="a study frame in frame_analysis/frames")
     args = ap.parse_args()
@@ -60,7 +67,7 @@ def main():
     o_norm = image_norm(o)
     c = frame_context(policy, o, args.batch)
     c_layers = layers(c)
-    directions = None
+    directions, rays = None, frame_rays(policy, scene, clean)
 
     path = args.out / "clean.npz"
     if not path.exists():
@@ -72,8 +79,9 @@ def main():
     meta_path = args.out / "conditions.json"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
     picks = {cid for ids in FLOW_STEP_PICKS.values() for cid in ids}
-    for cond in sorted(FLOW_STEPS, key=lambda c: c["id"] not in picks):
-        if done(meta.get(cond["id"]), cond, args.out) or not (args.all or cond["id"] in picks):
+    conditions = SETS[args.set] if args.set else coarse(FLOW_STEPS) if args.coarse else FLOW_STEPS
+    for cond in sorted(conditions, key=lambda c: c["id"] not in picks):
+        if done(meta.get(cond["id"]), cond, args.out) or not (args.all or args.set or cond["id"] in picks):
             continue
         if cond["op"] == "direction":
             if not args.directions.exists():
@@ -83,10 +91,13 @@ def main():
                 directions = load_directions(args.directions)
                 sha1 = hashlib.sha1(args.directions.read_bytes()).hexdigest()
             cond = {**cond, "directions_sha1": sha1}
-        o_prime = observe_condition(policy, scene, clean, cond, directions)
+        o_prime = observe_condition(policy, scene, clean, cond, directions, rays)
+        du = image_change(o, o_prime)
+        if du == 0:                     # below the uint8 step the perturbation leaves o unchanged: o' is o
+            print(f"{cond['id']:<20} skipped: ||Delta o|| = 0, the level is below the image quantisation", flush=True)
+            continue
         c_prime = frame_context(policy, o_prime, args.batch)
         np.savez(args.out / f"{cond['id']}.npz", **perturbed_run(policy, c, c_prime, z, v))
-        du = image_change(o, o_prime)
         dc = context_change(c_layers, layers(c_prime))
         meta[cond["id"]] = {**cond, "du_norm": du, "du_rel": du / o_norm,
                             "dc_fro": dc["fro"], "dc_fro_rel": dc["fro_rel"], "dc_op": dc["op"]}

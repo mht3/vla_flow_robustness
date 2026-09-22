@@ -53,10 +53,10 @@ def test_flow_step_statistics(results, run, cid):
     summary = json.loads((results / run / "summary.json").read_text())["conditions"][cid]
     clean, pert = np.load(results / run / "clean.npz"), np.load(results / run / f"{cid}.npz")
     N = clean["v"].shape[0]
-    Pi = lambda x: executed(x)                                          # noqa: E731
-    delta = Pi(pert["y"]) - Pi(clean["x"])
-    delta_hat = Pi(pert["z"])
-    phi = Pi(forcing(clean["v"], pert["v_prime"], -1.0 / N))           # code clock: h u = -v / N
+    S = lambda x: executed(x)                                          # noqa: E731
+    delta = S(pert["y"]) - S(clean["x"])
+    delta_hat = S(pert["z"])
+    phi = S(forcing(clean["v"], pert["v_prime"], -1.0 / N))           # code clock: h u = -v / N
     steps = step_statistics(delta, delta_hat, phi)
     for new, old in zip(steps, summary["steps"], strict=True):
         assert new["true"] == pytest.approx(old["S_exec"], rel=1e-9, abs=1e-12)
@@ -64,7 +64,7 @@ def test_flow_step_statistics(results, run, cid):
         assert new["residual"] == pytest.approx(old["resid_exec"], rel=1e-9, abs=1e-12)
         if "forcing" in new:
             assert new["forcing"] == pytest.approx(old["pair_force_exec"], rel=1e-9, abs=1e-12)
-    w2_N = w2(Pi(clean["x"][-1]), Pi(pert["y"][-1]))
+    w2_N = w2(S(clean["x"][-1]), S(pert["y"][-1]))
     assert w2_N == pytest.approx(meta["conditions"][cid]["w2_exec"][-1], rel=1e-12)
     b = bound(delta_hat[-1], delta[-1], w2_N)
     assert b["rho"] == pytest.approx(summary["endpoint"]["exec"]["bound_over_w2"], rel=1e-9)

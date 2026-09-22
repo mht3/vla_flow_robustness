@@ -1,6 +1,6 @@
 """Shared-noise action clouds at the study frame (GPU, float32).
 
-    python -m vla_flow_robustness.scripts.run_clouds --out results/dose --set dose --draws 1024
+    python -m vla_flow_robustness.scripts.run_clouds --out results/perturbation_scale --set perturbation_scale --draws 1024
     python -m vla_flow_robustness.scripts.run_clouds --out results/fields --set showcase --draws 256
 
 Writes clouds/{clean_s0,clean_s1,<id>}.npz (final states z_N [n, 50, 7]); conditions.jsonl with, per condition,
@@ -21,7 +21,7 @@ import numpy as np
 from PIL import Image
 
 from ..frame_analysis.clouds import frame_context, image_change, image_norm, solve
-from ..frame_analysis.conditions import DOSE, FIELD_SHOWCASE
+from ..frame_analysis.conditions import FIELD_SHOWCASE, PERTURBATION_SCALE
 from ..frame_analysis.context import context_change, layers
 from ..frame_analysis.frame import FrameScene, StudyFrame
 from ..frame_analysis.observe import observe_condition
@@ -30,7 +30,7 @@ from ..perturbations.camera import CAMERA_NAMES
 from ..perturbations.patch_direction import load_directions
 from .runs import start_run
 
-SETS = {"dose": DOSE, "showcase": FIELD_SHOWCASE}
+SETS = {"perturbation_scale": PERTURBATION_SCALE, "showcase": FIELD_SHOWCASE}
 
 
 def display_image(img):
@@ -53,7 +53,7 @@ def cloud_and_context(policy, o, z0, batch):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--set", choices=SETS, default="dose")
+    ap.add_argument("--set", choices=SETS, default="perturbation_scale")
     ap.add_argument("--ids", default=None, help="comma list restricting the set")
     ap.add_argument("--draws", type=int, default=1024)
     ap.add_argument("--batch", type=int, default=32)

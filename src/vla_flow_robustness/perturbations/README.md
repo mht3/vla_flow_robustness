@@ -9,7 +9,7 @@ slot 1 wrist), and each perturbation acts on a chosen subset of them.
 ## Patch directions
 
 A patch R is one SigLIP token, 14 x 14 pixels of the preprocessed 224 x 224 image, so each camera has 16 x 16 patches
-(512 in all). `scripts/run_patch_jacobian` computes J^o = d(Pi z_N)/do, the executed chunk's first-order response to
+(512 in all). `scripts/run_patch_jacobian` computes J^o = d(S z_N)/do, the executed chunk's first-order response to
 the camera inputs along the clean flow, for m = 16 shared-noise draws z_0 (noise seed 3). For each patch, v1(R) is the
 top right-singular vector of J^o restricted to R and stacked over the draws: the unit perturbation of R with the largest
 first-order paired mean-square response E ||J^o Delta o||^2. Its root, s(R) = sigma_max / sqrt(m), scores the patch.

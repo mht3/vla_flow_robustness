@@ -1,7 +1,7 @@
-"""J^o = d(Pi z_N)/do, the executed chunk's first-order sensitivity to the camera inputs, and each patch's worst
+"""J^o = d(S z_N)/do, the executed chunk's first-order sensitivity to the camera inputs, and each patch's worst
 direction.
 
-Along the clean trajectory of one shared noise z_0, J^o = Pi sum_l T_{N,l+1} J^c_l dc/do, where o is the
+Along the clean trajectory of one shared noise z_0, J^o = S sum_l T_{N,l+1} J^c_l dc/do, where o is the
 preprocessed camera images in [-1, 1]. Reverse mode gives one row of J^o (one executed coordinate) over every pixel of
 both cameras at once, and the backward pass is vmapped over a block of rows, so the pipeline runs forward once per draw.
 
@@ -23,7 +23,7 @@ N_OUT = N_EXEC * ACTION_DIM
 
 
 def executed_map(policy, o, z0):
-    """The map (camera images [1, 3, 224, 224] in slot order) -> Pi z_N [70], for one draw z0 [1, chunk, 32]."""
+    """The map (camera images [1, 3, 224, 224] in slot order) -> S z_N [70], for one draw z0 [1, chunk, 32]."""
 
     def f(*cams):
         images = list(o.images)
@@ -66,7 +66,7 @@ def jacobian_vector_product(policy, o, z0, tangent):
 
 @torch.no_grad()
 def central_difference(policy, o, z0, tangent, eps):
-    """(Pi z_N(o + eps t) - Pi z_N(o - eps t)) / (2 eps) [70], unclipped, for one draw z0 [1, chunk, 32]."""
+    """(S z_N(o + eps t) - S z_N(o - eps t)) / (2 eps) [70], unclipped, for one draw z0 [1, chunk, 32]."""
     f, cams = executed_map(policy, o, z0), camera_images(o)
     with sdpa_kernel(SDPBackend.MATH):
         plus, minus = (f(*(x + s * dx[None] for x, dx in zip(cams, tangent, strict=True))) for s in (eps, -eps))

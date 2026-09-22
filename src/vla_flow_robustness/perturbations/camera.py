@@ -49,3 +49,4 @@ def rotated_camera(model, camera, degrees, axis="yaw"):
         yield
     finally:
         model.cam_quat[i] = base
+

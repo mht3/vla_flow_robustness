@@ -5,9 +5,9 @@ For shared noise z_0 and contexts c = VLM(o), c' = VLM(o') = c + Delta c:
     z'_k           perturbed trajectory
     v'_k           perturbed velocity at the clean states, so phi_k = psi_k(z_k | c') - psi_k(z_k | c) = dt (v'_k - v_k)
     delta_hat_r    first-order trajectories (delta_hat_0 = 0), each step applied by one torch.func.jvp:
-        row 1  J^z_k delta_hat + J^c_k Delta c    the theorem's first-order term (clean point, Delta c linearized)
+        row 1  J^z_k delta_hat + J^c_k Delta c    the exact-Delta-c row 1 (clean point, Delta c linearized; row 0 of frame_analysis/apriori is the a-priori one)
         row 2  J^z_k delta_hat + phi_k            exact context forcing, clean state Jacobian
-        row 3  J^z'_k delta_hat + phi_k           exact context forcing, state Jacobian under c'
+        row 3  J^z_k|c' delta_hat + phi_k        exact context forcing, state Jacobian at z_k under c'
 Row 1 leaves O(|delta|^2 + |delta||Delta c| + |Delta c|^2) out, row 2 O(|delta|^2 + |delta||Delta c|), row 3
 O(|delta|^2).
 """

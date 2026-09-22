@@ -1,7 +1,7 @@
 """The Distribution tab's figures, in the paper's style (CPU; every function takes a Measurement, returns a figure).
 
 Clean actions blue, perturbed red; the three distances are "W2", "Paired Pointwise RMS" and "Baseline"; distances are
-in action units of the executed chunk Pi (10 steps x 7 coordinates); streamlines show the motion -v; the red shade is
+in action units of the executed chunk S (10 steps x 7 coordinates); streamlines show the motion -v; the red shade is
 |v' - v| / |v| on the executed coordinates. Functions are in the order the tab shows them.
 """
 

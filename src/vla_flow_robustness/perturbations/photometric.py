@@ -11,9 +11,9 @@ import torch
 from torchvision.transforms import functional as TF
 
 IMAGE_KEYS = ("image", "image2")
-OPS = ("brightness", "noise", "contrast", "saturation", "hue", "sharpness", "zoom")
+OPS = ("brightness", "noise", "contrast", "saturation", "hue", "sharpness", "zoom", "gaussian_blur")
 IDENTITY = {"brightness": 1.0, "noise": 0.0, "contrast": 1.0, "saturation": 1.0, "hue": 0.0, "sharpness": 1.0,
-            "zoom": 1.0}
+            "zoom": 1.0, "gaussian_blur": 0.0}
 
 
 def gaussian_noise(img, std, key, rep=0):
@@ -36,9 +36,17 @@ def zoom(t, factor):
     return TF.resize(crop, [h, w], antialias=True)
 
 
+def gaussian_blur(t, sigma):
+    """Gaussian blur with std `sigma` in pixels (0: identity), on a kernel of about six sigmas."""
+    if sigma <= 0:
+        return t
+    size = max(3, 2 * int(3 * sigma) + 1)
+    return TF.gaussian_blur(t, [size, size], [float(sigma), float(sigma)])
+
+
 _TORCHVISION = {"brightness": TF.adjust_brightness, "contrast": TF.adjust_contrast,
                 "saturation": TF.adjust_saturation, "hue": TF.adjust_hue, "sharpness": TF.adjust_sharpness,
-                "zoom": zoom}
+                "zoom": zoom, "gaussian_blur": gaussian_blur}
 
 
 def perturb_image(img, op, value, key, rep=0):
