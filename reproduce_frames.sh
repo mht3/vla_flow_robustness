@@ -30,9 +30,12 @@ for F in $FRAMES; do
   m run_curvature --out $R/curvature --clean $R/flow_steps/clean.npz $D      # M_*: Hessian responses, a priori
   m run_operator_norms --out $R/operator_norms --clean $R/flow_steps/clean.npz --exact --checkpoint $CKPT --frame $F
   m run_context_error --out $R/context_error --clean $R/flow_steps/clean.npz $D   # e_c, a posteriori; true-Delta c curve
-  m run_flow_residuals --out $R/flow_residuals --clean $R/flow_steps/clean.npz $D
-  m run_state_gain --out $R/state_gain --clean $R/flow_steps/clean.npz --checkpoint $CKPT --frame $F
+  m run_flow_steps --out $R/flow_steps_full --set main6 --full-state --checkpoint $CKPT --frame $F
+  m run_direction_gap --out $R/direction_gap_apriori --full $R/flow_steps_full \
+    --sizes-from $R/flow_steps/conditions.json --checkpoint $CKPT --frame $F \
+    --families brightness noise contrast zoom gaussian_blur saturation
   m collect_figure_data --results $R --out data/figures/$MODEL/$F
   m make_figures --data data/figures/$MODEL/$F --out figures/$MODEL/$F
+  m make_tables --data data/figures/$MODEL/$F --out tables/$MODEL/$F
 done
 echo "[$(date '+%F %T')] ALL FRAMES DONE"

@@ -24,6 +24,28 @@ def frame_label(name):
     return f"{suite} {task[1:]}, " + ("pre-grasp" if phase == "pregrasp" else f"step {phase[4:]}")
 
 
+def frame_row(conditions):
+    """Which first-order row the bound of this frame is driven by: "0" (a priori, Delta c-hat = J_VLM Delta o)
+    where run_apriori covered it, "1" (the exact Delta c) otherwise.
+
+    THIS MUST BE ON THE PAGE. Row 0's relative error is about a decade above row 1's at the same size -- that is
+    the whole point of the first_order_ablation figure -- so a cross-frame panel that draws row 0 for the frames
+    with an a-priori run and row 1 for the two pre-grasp frames without one makes those two look an order of
+    magnitude better for a reason that has nothing to do with the frame. style.driver refuses the same mixing
+    inside a single-frame figure; here the frames are the series, so the row goes in each frame's label instead.
+    """
+    rows = {c["bound"]["row"] for c in conditions.values()}
+    return rows.pop() if len(rows) == 1 else "mixed"
+
+
+def row_note(steps, frames):
+    """A suffix for a frame's legend label, empty when every frame drawn uses the same row."""
+    rows = {f: frame_row(steps[f]) for f in frames}
+    if len(set(rows.values())) <= 1:
+        return dict.fromkeys(frames, "")
+    return {f: f"  (row {r})" for f, r in rows.items()}
+
+
 def first_order(steps, frames, out):
     """Row r's first-order term over measured W2 at the last flow step, every condition of every frame."""
     use_style(7.5, 0.7)
@@ -100,7 +122,25 @@ def legend(fig, frames):
                handletextpad=0.2)
 
 
+MAX_PANELS = 5            # 5.5 in of text width: below ~1.1 in a panel the titles and the decade labels collide
+
+
 def first_order_validation(steps, frames, out, trusted_n_eff=10.0):
+    """One figure per group of at most MAX_PANELS families; the rest go to `_2`, `_3`, ...
+
+    Ten families in one 5.5-inch row gave each panel 0.55 in, at which the titles run into one another
+    ("brightness directionpixel-noise directioncontrast direction...") and every x tick label overlaps its
+    neighbour. Chunking is the fix, not a smaller font: the fonts are already at 6.2-6.8 pt final size.
+    """
+    present = {c["family"] for s in steps.values() for c in s.values()}
+    fams = [f for f in (COMMON_SCALE if present & set(COMMON_SCALE[:3]) else FAMILIES) if f in present]
+    for i in range(0, len(fams), MAX_PANELS):
+        group = fams[i:i + MAX_PANELS]
+        _validation_panels(steps, frames, out, group, trusted_n_eff,
+                           "summary_first_order_validation" + (f"_{i // MAX_PANELS + 1}" if i else ""))
+
+
+def _validation_panels(steps, frames, out, fams, trusted_n_eff, name):
     """Relative error of the first-order term against the measured deviation, against ||Delta o||, for every frame.
 
     Where the linearization is valid this must fall to zero with the perturbation, so the small-size end of each
@@ -112,11 +152,11 @@ def first_order_validation(steps, frames, out, trusted_n_eff=10.0):
     panel title and frame by marker and line style, so no series is identified by colour alone.
     """
     use_style(7.5, 0.7)
-    present = {c["family"] for s in steps.values() for c in s.values()}
-    fams = [f for f in (COMMON_SCALE if present & set(COMMON_SCALE[:3]) else FAMILIES) if f in present]
-    fig, axs = plt.subplots(2, len(fams), figsize=(TEXTW, 3.3), sharey="row", sharex=True, squeeze=False,
-                            gridspec_kw=dict(wspace=0.1, hspace=0.12))
-    fig.subplots_adjust(left=0.095, right=0.995, top=0.93, bottom=0.2)
+    note = row_note(steps, frames)
+    mixed = any(note.values())
+    fig, axs = plt.subplots(2, len(fams), figsize=(TEXTW, 3.8 if mixed else 3.4), sharey="row", sharex=True,
+                            squeeze=False, gridspec_kw=dict(wspace=0.1, hspace=0.12))
+    fig.subplots_adjust(left=0.115, right=0.995, top=0.93, bottom=0.3 if mixed else 0.2)
     for j, fam in enumerate(fams):
         for marker, ls, frame in zip(FRAME_MARKERS, FRAME_STYLES, frames, strict=False):
             cs = sorted((c for c in steps[frame].values() if c["family"] == fam), key=lambda c: c["du_norm"])
@@ -140,17 +180,22 @@ def first_order_validation(steps, frames, out, trusted_n_eff=10.0):
             ax.set_yscale("log")
             ax.grid(alpha=0.6, color=GRID, lw=0.5)
             ax.tick_params(length=2, width=0.5, pad=1.5, labelsize=6.2)
-        axs[0, j].set_title(STYLE_TITLE.get(fam, fam), fontsize=6.4, pad=2.5)
+        # " direction" on every title costs 40% of a 1.1-inch panel and pushed the last one off the page
+        axs[0, j].set_title(STYLE_TITLE.get(fam, fam).replace(" direction", ""), fontsize=6.4, pad=2.5)
         axs[1, j].set_xlabel(r"$\|\Delta o\|_2$", fontsize=6.8, labelpad=1.5)
     axs[0, 0].set_ylabel("median per-draw\nrelative error", fontsize=6.8)
     axs[1, 0].set_ylabel("ratio of rms\n(the bound's statistic)", fontsize=6.8)
     handles = [Line2D([], [], color=MUTED, ls=ls, marker=m, ms=2.4, mew=0, lw=1.0)
                for m, ls in zip(FRAME_MARKERS, FRAME_STYLES, strict=False)][: len(frames)]
     handles.append(Line2D([], [], color=MUTED, ls="", marker="o", ms=2.4, mfc="white", mew=0.6))
-    labels = [frame_label(f) for f in frames] + ["hollow: few draws, or at the float32 floor"]
-    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.0), ncol=3, fontsize=6.0,
-               columnspacing=1.2, handlelength=2.4, borderaxespad=0.1)
-    save(fig, out, "summary_first_order_validation", tight=False)
+    labels = [frame_label(f) + note[f] for f in frames] + ["hollow: few draws, or at the float32 floor"]
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.095 if mixed else 0.0), ncol=3,
+               fontsize=6.0, columnspacing=1.2, handlelength=2.4, borderaxespad=0.1)
+    if mixed:                                   # the panels are not one quantity: say so, do not let it pass
+        fig.text(0.5, 0.015, "row 0 = a-priori $\\widehat{\\Delta c}$, row 1 = exact $\\Delta c$ (no run_apriori):\n"
+                             "a row-1 frame sits about a decade lower for that reason alone",
+                 ha="center", va="bottom", fontsize=5.6, color=MUTED, linespacing=1.4)
+    save(fig, out, name, tight=False)
 
 
 def crossing(x, y, level=0.10):
@@ -181,8 +226,11 @@ def tables(steps, gains, frames, out):
     def cell(v):
         return "-" if v is None else "all" if v == float("inf") else f"{v:.3g}"
 
-    lines = ["family,statistic," + ",".join(frames)]
-    chan = ["family," + ",".join(frames)]
+    # The row each frame's number comes from goes in the file. Row 0 and row 1 are different quantities and a
+    # reader comparing two columns without it is comparing two things.
+    rows_of = {f: frame_row(steps[f]) for f in frames}
+    lines = ["family,statistic," + ",".join(frames), "# first-order row," + ",".join(rows_of[f] for f in frames)]
+    chan = ["family," + ",".join(frames), "# first-order row," + ",".join(rows_of[f] for f in frames)]
     for fam in fams:
         per = {"rel_median": [], "rel": []}
         dominant = []
@@ -197,7 +245,10 @@ def tables(steps, gains, frames, out):
             if broke is None:
                 dominant.append("-")
                 continue
-            end = broke["channels"][-1]
+            end = (broke.get("channels") or [None])[-1]
+            if end is None:
+                dominant.append("-")
+                continue
             names = [k for k in ("vlm_linearization", "context_curvature", "state_pair") if k in end]
             by_median = max(names, key=lambda k: end[f"median_{k}"])
             flag = "*" if max(names, key=lambda k: end[k]) != by_median or end[f"n_eff_{by_median}"] < 10 else ""
@@ -205,9 +256,5 @@ def tables(steps, gains, frames, out):
         for key, values in per.items():
             lines.append(f"{fam},{key}," + ",".join(values))
         chan.append(f"{fam}," + ",".join(dominant))
-    if gains:
-        from .state_gain import gain_n_eff
-        lines.append("gain,median n_eff," + ",".join(f"{np.median(gain_n_eff(gains[f])):.0f}" if f in gains else "-"
-                                                     for f in frames))
     (out / "table_linear_range.csv").write_text("\n".join(lines) + "\n")
     (out / "table_error_channels.csv").write_text("\n".join(chan) + "\n")

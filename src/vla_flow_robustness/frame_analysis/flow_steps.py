@@ -32,6 +32,29 @@ def clean_trajectory(policy, c, z0):
 
 
 @torch.no_grad()
+def perturbed_states(policy, c, c_prime, z):
+    """z'_k on the FULL 50 x 32 state [N+1, n, chunk, 32], float32 on the CPU.
+
+    perturbed_run truncates every perturbed quantity to the 7 executed action dims, so delta_k = z'_k - z_k on the
+    full state is not recoverable from its output. The directional curvature of the paper's eq. 38 needs the full
+    state (delta_k is the whole flow state there; the executed selector S enters only through tau and sigma), so
+    this runs the perturbed trajectory alone and keeps all 32 channels. It costs N velocity evaluations per batch,
+    against the ~4N of perturbed_run, because none of the first-order rows are computed.
+    """
+    batch = c.batch
+    assert z.shape[1] % batch == 0, "number of draws must be a multiple of the batch"
+    out = []
+    with sdpa_kernel(SDPBackend.MATH):
+        for s in range(0, z.shape[1], batch):
+            y, run = z[0, s:s + batch], [z[0, s:s + batch]]
+            for k in range(policy.N):
+                y = policy.step(c_prime, y, k)
+                run.append(y)
+            out.append(torch.stack(run).cpu())
+    return torch.cat(out, 1).numpy()
+
+
+@torch.no_grad()
 def perturbed_run(policy, c, c_prime, z, v):
     """z'_k, v'_k at the clean states and delta_hat_1..3 (real action dims only, float32 on the CPU).
 

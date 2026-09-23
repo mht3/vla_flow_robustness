@@ -142,7 +142,14 @@ COARSE_SIZES = (0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2,
 # five families of the paper's figures, which FLOW_STEPS holds).
 EXTRA_SET = ([ray_condition(f, v) for f in EXTRA_RAY_REFERENCE for v in RAY_NORMS if v in COARSE_SIZES]
              + [c for c in CONTROLS if c.get("ray") in EXTRA_RAY_REFERENCE])
-SETS = {"scene": SCENE_SET, "extra": EXTRA_SET}
+# The six families of style.MAIN_SCALE on a 1-2-5 size grid: the set the directional-vs-ball curvature comparison
+# runs on (paper draft 15, eq. 38 against the joint worst-case ball). Every one is a ray, so the direction is fixed
+# and every size shares it.
+MAIN_SCALE_FAMILIES = ("brightness", "noise", "contrast", "zoom", "gaussian_blur", "saturation")
+GAP_SIZES = (0.01, 0.05, 0.2, 1.0, 5.0, 20.0, 100.0)
+MAIN6_SET = [ray_condition(f, v) for f in MAIN_SCALE_FAMILIES for v in GAP_SIZES]
+
+SETS = {"scene": SCENE_SET, "extra": EXTRA_SET, "main6": MAIN6_SET}
 
 
 def coarse(conditions):

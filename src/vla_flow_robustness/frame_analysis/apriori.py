@@ -72,6 +72,29 @@ def apriori_run(policy, c, dc_hat, z):
 
 
 @torch.no_grad()
+def apriori_states(policy, c, dc_hat, z):
+    """Row 0 on the FULL 50 x 32 state, [N+1, draws, chunk, 32] on the GPU.
+
+    apriori_run keeps only the executed action dims, but the joint direction of eq. 38 is the whole flow state, so
+    the a-priori substitute for the realized delta_k needs every channel. Same recursion, no truncation.
+    """
+    batch, dt = c.batch, policy.dt
+    assert z.shape[1] % batch == 0, "number of draws must be a multiple of the batch"
+    dc = tuple(t.expand(batch, *t.shape[1:]).contiguous() for t in dc_hat)
+    out = []
+    with sdpa_kernel(SDPBackend.MATH):
+        for s in range(0, z.shape[1], batch):
+            zb = z[:, s:s + batch]
+            d = torch.zeros_like(zb[0])
+            run = [d]
+            for k in range(policy.N):
+                d = d + dt * policy.velocity_jvp(c, zb[k], d, k, dc)[1]
+                run.append(d)
+            out.append(torch.stack(run))
+    return torch.cat(out, 1)
+
+
+@torch.no_grad()
 def forcing_norms(policy, c, dc_hat, z):
     """||J^c_k Delta c-hat||_2 over the full flow state, [N, draws], and ||delta_hat_k||_2 over the full flow state,
     [N+1, draws], of the first-order trajectory the context tangent drives (row 0 for Delta c-hat, row 1 for the

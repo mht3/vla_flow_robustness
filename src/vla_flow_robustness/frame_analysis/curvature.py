@@ -34,7 +34,8 @@ import numpy as np
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from .apriori import context_tangent
+from ..robustness_bound.transport import ACTION_DIM, N_EXEC
+from .apriori import apriori_states, context_tangent
 from .context import layers
 
 
@@ -114,32 +115,67 @@ def valid_norm(c1, tensors):
     return float(sum((m.double() ** 2).sum() for pair in layers(c1.with_tensors(tensors)) for m in pair) ** 0.5)
 
 
-def vlm_curvature(policy, o, u, c1, eps_ladder=(0.01, 0.03, 0.1, 0.3, 1.0, 3.0)):
+def vlm_curvature(policy, o, u, c1, eps_ladder=(0.01, 0.03, 0.1, 0.3, 1.0, 3.0), third=False):
     """M_VLM(u) for a unit image direction u (one tensor per camera slot of o), by the central difference
     [J_VLM(o + eps u) u - J_VLM(o - eps u) u] / (2 eps) of the backbone's jvp on the eps ladder. The value is the
     Richardson extrapolation of the pair of consecutive eps that agree best (smallest relative gap); the whole
     ladder is returned so the plateau can be inspected, with the largest value on it as a conservative alternative.
-    `c1` is the clean context at batch 1 (its valid-token layout sizes the response)."""
+    `c1` is the clean context at batch 1 (its valid-token layout sizes the response).
+
+    With `third=True` the SECOND difference of the same jvps is taken as well, which needs the clean jvp J_VLM u
+    once more:
+
+        [J_VLM(o + eps u) u + J_VLM(o - eps u) u - 2 J_VLM(o) u] / eps^2 = grad^3 VLM(o)[u, u, u] + O(eps^2),
+
+    reported as "M3_VLM" (its Richardson value) with its own ladder. Note that the CENTRAL difference above is
+    even in eps, so its ladder drift measures the FOURTH derivative, not the third: the third derivative needs
+    this second difference and is not visible in the M_VLM ladder at all. M3_VLM is the constant eq. 42's
+    remainder needs to turn the directional T2 into a bound:
+
+        ||e_c - e_c-hat|| <= (1/6) sup_{t in [0, theta]} ||grad^3 VLM(o + t u)[u, u, u]|| theta^3,
+
+    since e_c = theta^2 int_0^1 (1 - s) g''(s theta) ds and e_c-hat = (theta^2 / 2) g''(0) for g(t) = VLM(o + t u),
+    so e_c - e_c-hat = theta^2 int_0^1 (1 - s) [g''(s theta) - g''(0)] ds and int_0^1 (1 - s) s ds = 1/6. The
+    value here is the sup's value at t = 0; a segment max needs the same call at shifted base points.
+    """
     def at(eps):
+        if eps == 0:
+            return context_tangent(policy, o, u)
         slots = list(o.images)
         for slot, du in zip(o.cameras, u, strict=True):
             slots[slot] = o.images[slot] + eps * du
         return context_tangent(policy, replace(o, images=tuple(slots)), u)
 
     responses, values = {}, {}
+    thirds, third_values = {}, {}
+    clean = at(0.0) if third else None
     for eps in eps_ladder:
         jp, jm = at(eps), at(-eps)
         responses[eps] = tuple((a - b) / (2 * eps) for a, b in zip(jp, jm, strict=True))
         values[eps] = valid_norm(c1, responses[eps])
+        if third:
+            thirds[eps] = tuple((a + b - 2 * z) / eps**2 for a, b, z in zip(jp, jm, clean, strict=True))
+            third_values[eps] = valid_norm(c1, thirds[eps])
     ladder = sorted(eps_ladder)
-    gaps = [abs(values[a] - values[b]) / max(values[a], values[b], 1e-30)
-            for a, b in zip(ladder[:-1], ladder[1:], strict=True)]
-    best = int(np.argmin(gaps))
-    small, large = ladder[best], ladder[best + 1]
-    rich = tuple((large**2 * fine - small**2 * coarse) / (large**2 - small**2)
-                 for fine, coarse in zip(responses[small], responses[large], strict=True))
-    return {"M_VLM": valid_norm(c1, rich), "M_VLM_max": max(values.values()), "eps": (small, large),
-            "gap": gaps[best], "ladder": {str(e): values[e] for e in ladder}, "response": rich}
+
+    def richardson(vals, resp):
+        """The pair of consecutive eps that agree best, extrapolated: both differences are O(eps^2) accurate."""
+        gaps = [abs(vals[a] - vals[b]) / max(vals[a], vals[b], 1e-30)
+                for a, b in zip(ladder[:-1], ladder[1:], strict=True)]
+        best = int(np.argmin(gaps))
+        small, large = ladder[best], ladder[best + 1]
+        rich = tuple((large**2 * fine - small**2 * coarse) / (large**2 - small**2)
+                     for fine, coarse in zip(resp[small], resp[large], strict=True))
+        return rich, (small, large), gaps[best]
+
+    rich, eps_pair, gap = richardson(values, responses)
+    out = {"M_VLM": valid_norm(c1, rich), "M_VLM_max": max(values.values()), "eps": eps_pair,
+           "gap": gap, "ladder": {str(e): values[e] for e in ladder}, "response": rich}
+    if third:
+        rich3, eps3, gap3 = richardson(third_values, thirds)
+        out.update(M3_VLM=valid_norm(c1, rich3), M3_VLM_max=max(third_values.values()), M3_eps=eps3,
+                   M3_gap=gap3, M3_ladder={str(e): third_values[e] for e in ladder}, M3_response=rich3)
+    return out
 
 
 @torch.no_grad()
@@ -212,3 +248,215 @@ def uniform_flow_constants(policy, c, z, iters=5, inner=4, seed=0):
             for key, xs in (("M_zz", zz), ("M_cc", cc), ("M_zc", zc)):
                 out[key].append(torch.stack(xs).cpu())
     return {key: torch.cat(xs, 1).numpy() for key, xs in out.items()}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Paper draft 15: ONE joint directional constant (eq. 38) in place of the three per-block constants above.
+#
+#   x_k = [z_k; c],   Delta x_k = [delta_k; Delta c],   v_k = Delta x_k / ||Delta x_k||_2,
+#   M_{k,v_k} = sup_{s in [0,1]} || grad^2 u_{t_k}(x_k + s Delta x_k)[v_k, v_k] ||_2.
+#
+# ||Delta x_k||^2 = ||delta_k||^2 + ||Delta c||^2 (eq. 48) holds by concatenation, so there is no cross term in the
+# norm; the state-state, context-context and mixed curvature all live INSIDE the single response above. The whole
+# 50 x 32 flow state is delta_k here -- the executed selector S enters the bound only through tau and sigma.
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def masked_context(c, dc):
+    """`dc` with the padded prefix tokens zeroed, broadcast to c's batch.
+
+    The action expert masks the padded tokens, so they carry no response; leaving them in would put norm budget in
+    coordinates the flow never reads and shrink the state block's share of the joint direction.
+    """
+    keep = c.pad[0].bool().view(1, 1, -1, 1)
+    return tuple((t * keep).expand(c.batch, *t.shape[1:]).contiguous() for t in dc)
+
+
+def shifted_context(c, dc, s):
+    """c + s * dc in c's layout (s = 0 returns c itself)."""
+    if s == 0:
+        return c
+    return c.with_tensors(tuple(t + s * d for t, d in zip(c.tensors, dc, strict=True)))
+
+
+S_GRID = (0.0, 0.25, 0.5, 0.75, 1.0)
+# The interpolation grid of eq. 60/65. Cost is linear in |S| and one probe is ~250 ms (a forward-over-forward
+# through the whole action expert, batch-insensitive: 214 ms at batch 4, 249 ms at batch 16), so the total is
+#     conditions x flow steps x (draws / batch) x |S| x 250 ms.
+# A denser grid is a tighter max; five points keeps a frame's sweep under ten minutes. Pass s_grid to change it.
+
+
+@torch.no_grad()
+def joint_flow_curvature(policy, c, z, delta, dc, s_grid=S_GRID):
+    """M_{k,v_k} of eq. 38, [N, draws]: the directional constant along the REALIZED joint perturbation.
+
+    The DIRECTION v_k is fixed -- it is the direction of interest, which is the whole point of this rung. The max
+    is a grid search over s alone: WHERE along the segment x_k + s Delta x_k the curvature is largest. `c` is the
+    base context and `dc` shifts it, so at interpolation point s the response is taken at state z_k + s delta_k
+    AND context c + s Delta c, not at the clean point. A coarse grid under-estimates the sup; the default S_GRID is
+    five points, which keeps a frame's sweep under ten minutes, and cost is linear in |s_grid|. `delta` is the realized z'_k - z_k on the
+    full 50 x 32 state ([N+1, draws, chunk, 32]; run_flow_steps --full-state), `dc` the context displacement in
+    Context.tensors layout at batch 1 or at c's batch.
+
+    This uses the realized perturbed trajectory, so it is an a-posteriori quantity: it is the tightest rung of the
+    ladder (the curvature in exactly the direction the perturbation takes), not an a priori certificate.
+    """
+    batch = c.batch
+    assert z.shape[1] % batch == 0, "number of draws must be a multiple of the batch"
+    w = masked_context(c, dc)
+    dc_norm = row_norm(w)[:1]                                   # ||Delta c||, one value: dc does not vary by draw
+    out = []
+    with sdpa_kernel(SDPBackend.MATH):
+        for start in range(0, z.shape[1], batch):
+            zb, db = z[:, start:start + batch], delta[:, start:start + batch]
+            steps = []
+            for k in range(policy.N):
+                dz = db[k]
+                scale = torch.sqrt(row_norm(dz) ** 2 + dc_norm**2).float().clamp_min(1e-30)   # ||Delta x_k||
+                v_z = dz / scale.view(-1, *[1] * (dz.dim() - 1))
+                v_c = tuple(t / scale.view(-1, *[1] * (t.dim() - 1)) for t in w)
+                best = torch.zeros(batch, device=zb.device, dtype=torch.float64)
+                for s in s_grid:
+                    cs = shifted_context(c, w, s)          # a full K/V cache: build one per s, never all of them
+                    resp = hessian_response(policy, cs, zb[k] + s * dz, k, (v_z, v_c))
+                    best = torch.maximum(best, row_norm(resp))
+                    del cs, resp
+                steps.append(best)
+            out.append(torch.stack(steps).cpu())
+    return torch.cat(out, 1).numpy()
+
+
+@torch.no_grad()
+def ball_flow_curvature(policy, c, z, iters=8, inner=4, seed=0):
+    """M_k^ball, [N, draws]: sup over ALL unit joint directions v = (v_z, v_c) of ||grad^2 u_{t_k}[v, v]||.
+
+    The largest singular value of the joint Hessian bilinear map -- the worst case, which ignores which direction
+    the perturbation actually takes. Alternating higher-order power method: y <- H[v, v] / ||.||, then `inner`
+    power steps v <- A_y v / ||.|| with A_y v the jvp of the vjp, keeping the largest ||H[v, v]|| seen.
+
+    Two things this does that the old per-block uniform_flow_constants did not, both load-bearing here:
+
+    * it RESTARTS from a state-dominated and a context-dominated initialisation and keeps the larger value. The
+      context block (~968 tokens x layers x 2) dwarfs the 1600-entry state block, so a random joint start puts
+      essentially all the unit norm in the context and converges to sup ||H_cc[w, w]||, never seeing the state;
+    * it MASKS the padded prefix tokens, as the directional constant does.
+
+    This is a power method approached FROM BELOW with no convergence criterion, so it under-estimates the sup: it
+    is a lower estimate of the worst case at `iters` iterations, not a certified maximum. Report it as such.
+    """
+    batch = c.batch
+    assert z.shape[1] % batch == 0, "number of draws must be a multiple of the batch"
+    gen = torch.Generator(device=z.device).manual_seed(seed)
+    keep = c.pad[0].bool().view(1, 1, -1, 1)
+
+    def noise_state(zk):
+        return torch.randn(zk.shape, device=zk.device, dtype=zk.dtype, generator=gen)
+
+    def noise_context():
+        return tuple((torch.randn(t.shape, device=t.device, dtype=t.dtype, generator=gen) * keep).expand(
+            batch, *t.shape[1:]).contiguous() for t in c.tensors)
+
+    def joint_unit(v_z, v_c):
+        """(v_z, v_c) scaled so ||[v_z; v_c]||_2 = 1 per row."""
+        n = torch.sqrt(row_norm(v_z) ** 2 + row_norm(v_c) ** 2).float().clamp_min(1e-30)
+        shape = lambda t: n.view(-1, *[1] * (t.dim() - 1))       # noqa: E731
+        return v_z / shape(v_z), tuple(t / shape(t) for t in v_c)
+
+    out = []
+    with sdpa_kernel(SDPBackend.MATH):
+        for start in range(0, z.shape[1], batch):
+            zb = z[:, start:start + batch]
+            steps = []
+            for k in range(policy.N):
+                zk = zb[k]
+
+                def vjp(y, k=k, zk=zk):
+                    def grad(tensors, q):
+                        with torch.enable_grad():
+                            gc, gz = torch.func.vjp(
+                                lambda tt, x: policy.velocity(c.with_tensors(tt), x, k), tensors, q)[1](y)
+                        return gz, gc
+                    return grad
+
+                def hvp(y, dz, dc, k=k, zk=zk):
+                    with torch.enable_grad():
+                        _, (gz, gc) = torch.func.jvp(vjp(y), (c.tensors, zk), (dc, dz))
+                    return -gz, tuple(-g * keep for g in gc)
+
+                best = torch.zeros(batch, device=zk.device, dtype=torch.float64)
+                for state_dominated in (True, False):            # both restarts: see the docstring
+                    v_z = noise_state(zk) * (1.0 if state_dominated else 1e-3)
+                    v_c = tuple(t * (1e-3 if state_dominated else 1.0) for t in noise_context())
+                    v_z, v_c = joint_unit(v_z, v_c)
+                    for _ in range(iters):
+                        resp = hessian_response(policy, c, zk, k, (v_z, v_c))
+                        best = torch.maximum(best, row_norm(resp))
+                        y = unit(resp)
+                        del resp
+                        for _ in range(inner):
+                            gz, gc = hvp(y, v_z, v_c)
+                            v_z, v_c = joint_unit(gz, gc)
+                            del gz, gc
+                        del y
+                steps.append(best)
+            torch.cuda.empty_cache()           # forward-over-reverse through the prefix peaks hard
+            out.append(torch.stack(steps).cpu())
+    return torch.cat(out, 1).numpy()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The backbone remainder carried through the sampler WITH its direction (T2 of eq. 41 and the drive of eq. 40).
+#
+# Eq. 41 multiplies the size of the backbone curvature, (1/2) M^VLM ||Delta o||^2, by sigma, the gain of the WORST
+# context direction, and eq. 40 does the same per step with ||J^c_k||. The remainder is a vector whose direction is
+# known, and eq. 42 writes it exactly as
+#
+#   e_c = ||Delta o||^2 int_0^1 (1 - s) grad^2 VLM(o + s Delta o)[v_o, v_o] ds,
+#
+# so for the linear clean chain L_k = sum_{l<k} T_{k,l+1} J^c_l (the map that turns Delta c-hat into row 0)
+#
+#   ||L_k e_c|| <= (1/2) ||Delta o||^2 sup_s ||L_k grad^2 VLM(o + s Delta o)[v_o, v_o]||,
+#
+# which takes the same sup along the segment as eq. 36 and no operator norm at all.
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def propagated_vlm_curvature(policy, o, tangent, c, c1, z, s_grid=S_GRID,
+                             eps_ladder=(0.01, 0.03, 0.1, 0.3, 1.0, 3.0)):
+    """The backbone's second-order response along Delta o, pushed through the clean first-order chain, at each
+    point s of the segment o + s Delta o.
+
+    `tangent` is Delta o = o' - o, one tensor per camera slot of o (apriori.image_tangent), and the direction is
+    v_o = Delta o / ||Delta o||, so a ray the clip bends keeps the direction it actually takes. At each s the
+    response H(s) = grad^2 VLM(o + s Delta o)[v_o, v_o] is vlm_curvature's central difference at the shifted base
+    point, and apriori_states carries it through the same recursion as row 0, on the full 50 x 32 state:
+
+        m[s, k] = ||L_k H(s)||_2,        L_k = sum_{l<k} T_{k,l+1} J^c_l  along the clean flow states z.
+
+    Returns {"s": [S], "M_VLM": [S] (||H(s)|| on the valid tokens, Richardson), "M_VLM_max" [S], "eps" [S, 2] and
+    "gap" [S] (vlm_curvature's ladder diagnostics, so a point of the segment that does not converge can be seen),
+    "full": [S, N+1, draws], "executed": [S, N+1, draws] (the same norm on the executed chunk S z_k)}, float64,
+    all at the UNIT direction: at this condition the terms of the bound are (1/2) ||Delta o||^2 times their max
+    over s. `c` is the clean context at the batch of z's chunks and `c1` at batch 1 (vlm_curvature sizes its norm
+    by it).
+
+    s = 0 needs the clean o alone. Every s > 0 evaluates the BACKBONE on the segment (s = 1 is o' itself, +- eps),
+    which is what the sup of eq. 36 asks for; the sampler is never run at a perturbed context.
+    """
+    theta = float(torch.sqrt(sum((t.double() ** 2).sum() for t in tangent)))
+    if theta == 0:
+        raise ValueError("Delta o = 0 has no direction")
+    v = tuple(t / theta for t in tangent)
+    out = {"M_VLM": [], "M_VLM_max": [], "eps": [], "gap": [], "full": [], "executed": []}
+    for s in s_grid:
+        slots = list(o.images)
+        for slot, du in zip(o.cameras, tangent, strict=True):
+            slots[slot] = o.images[slot] + s * du
+        vlm = vlm_curvature(policy, replace(o, images=tuple(slots)), v, c1, eps_ladder)
+        states = apriori_states(policy, c, vlm["response"], z)                # [N+1, draws, chunk, 32]
+        for key in ("M_VLM", "M_VLM_max", "eps", "gap"):
+            out[key].append(vlm[key])
+        out["full"].append(states.flatten(2).double().norm(dim=2).cpu().numpy())
+        out["executed"].append(states[..., :N_EXEC, :ACTION_DIM].flatten(2).double().norm(dim=2).cpu().numpy())
+        del states, vlm
+    return {"s": np.asarray(s_grid, dtype=np.float64), **{k: np.asarray(x, dtype=np.float64) for k, x in out.items()}}

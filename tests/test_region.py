@@ -84,3 +84,11 @@ def test_theorem1_never_below_markov_and_budget_inverts_it():
     assert np.all(mass_bound(d, B) + 1e-12 >= markov_mass_bound(d, B))
     for q in (0.5, 0.8):
         assert mass_bound(d, budget(d, q)) == pytest.approx(q, abs=1e-9)
+
+
+def test_mass_bound_at_a_non_finite_budget():
+    """An absent budget reaches mass_bound as NaN and a diverged envelope as inf. inf is a true, vacuous bound;
+    NaN is no bound at all, and neither is JSON, so collect_figure_data must map them to null."""
+    d = np.array([0.0, 0.5, 1.0])
+    assert mass_bound(d, np.inf) == 0.0
+    assert np.isnan(mass_bound(d, np.nan))

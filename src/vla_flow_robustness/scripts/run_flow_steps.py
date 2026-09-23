@@ -22,7 +22,7 @@ import torch
 from ..frame_analysis.clouds import frame_context, image_change, image_norm
 from ..frame_analysis.conditions import FLOW_STEP_PICKS, FLOW_STEPS, SETS, coarse
 from ..frame_analysis.context import context_change, layers
-from ..frame_analysis.flow_steps import clean_trajectory, perturbed_run
+from ..frame_analysis.flow_steps import clean_trajectory, perturbed_run, perturbed_states
 from ..frame_analysis.frame import FrameScene, StudyFrame
 from ..frame_analysis.observe import frame_rays, observe_condition
 from ..models import DEFAULT_CHECKPOINT, exact_numerics, load_policy
@@ -32,7 +32,7 @@ from .runs import start_run
 NOISE_SEED, NOISE_DRAWS = 2, 1024
 
 
-def done(entry, cond, out):
+def done(entry, cond, out, key=None):
     """A condition is finished if its stored entry holds the same definition and its npz has every row.
 
     A stored entry whose npz is missing means the condition was recorded and its output later removed, so it is not
@@ -40,7 +40,7 @@ def done(entry, cond, out):
     """
     same = entry is not None and json.loads(json.dumps(cond)).items() <= entry.items()
     path = out / f"{cond['id']}.npz"
-    return same and path.exists() and "delta_hat_1" in np.load(path).files
+    return same and path.exists() and (key or "delta_hat_1") in np.load(path).files
 
 
 def main():
@@ -51,6 +51,10 @@ def main():
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--directions", type=Path, default=Path("results/patches/directions.npz"))
     ap.add_argument("--coarse", action="store_true", help="rays and patch directions at the 1-2-5 sizes only")
+    ap.add_argument("--full-state", action="store_true",
+                    help="store z_prime on all 32 state channels and skip the first-order rows: what the "
+                         "directional curvature of eq. 38 needs (delta_k is the FULL flow state there). "
+                         "About a quarter the cost per condition; write it to its own --out.")
     ap.add_argument("--set", choices=sorted(SETS), help="a named condition set instead (e.g. another scene of the task)")
     ap.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
     ap.add_argument("--frame", default="object_t5_step40", help="a study frame in frame_analysis/frames")
@@ -81,7 +85,8 @@ def main():
     picks = {cid for ids in FLOW_STEP_PICKS.values() for cid in ids}
     conditions = SETS[args.set] if args.set else coarse(FLOW_STEPS) if args.coarse else FLOW_STEPS
     for cond in sorted(conditions, key=lambda c: c["id"] not in picks):
-        if done(meta.get(cond["id"]), cond, args.out) or not (args.all or args.set or cond["id"] in picks):
+        if (done(meta.get(cond["id"]), cond, args.out, "z_prime" if args.full_state else None)
+                or not (args.all or args.set or cond["id"] in picks)):
             continue
         if cond["op"] == "direction":
             if not args.directions.exists():
@@ -97,7 +102,10 @@ def main():
             print(f"{cond['id']:<20} skipped: ||Delta o|| = 0, the level is below the image quantisation", flush=True)
             continue
         c_prime = frame_context(policy, o_prime, args.batch)
-        np.savez(args.out / f"{cond['id']}.npz", **perturbed_run(policy, c, c_prime, z, v))
+        if args.full_state:
+            np.savez(args.out / f"{cond['id']}.npz", z_prime=perturbed_states(policy, c, c_prime, z))
+        else:
+            np.savez(args.out / f"{cond['id']}.npz", **perturbed_run(policy, c, c_prime, z, v))
         dc = context_change(c_layers, layers(c_prime))
         meta[cond["id"]] = {**cond, "du_norm": du, "du_rel": du / o_norm,
                             "dc_fro": dc["fro"], "dc_fro_rel": dc["fro_rel"], "dc_op": dc["op"]}

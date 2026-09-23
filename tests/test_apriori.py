@@ -9,7 +9,13 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from vla_flow_robustness.frame_analysis.apriori import apriori_run, context_tangent, image_tangent  # noqa: E402
+from vla_flow_robustness.frame_analysis.apriori import (  # noqa: E402
+    apriori_run,
+    apriori_states,
+    context_tangent,
+    forcing_norms,
+    image_tangent,
+)
 from vla_flow_robustness.robustness_bound.flow_deviation import first_order_trajectory  # noqa: E402
 from vla_flow_robustness.robustness_bound.transport import ACTION_DIM  # noqa: E402
 
@@ -116,3 +122,37 @@ def test_the_apriori_stage_never_names_the_perturbed_context():
         code = re.sub(r"#.*", "", code)
         assert "c_prime" not in code and "frame_context(policy, o_prime" not in code
         assert "context(o_prime" not in code
+
+
+def test_forcing_norms_are_the_per_step_drive_of_eq40_and_the_full_state_first_order_norm():
+    """`forcing_norms` supplies BOTH a-priori inputs of eq. 40 and nothing else tests it:
+
+        forcing[k] = ||J^c_k Delta c-hat||   the drive of the headline envelope (record["forcing_norm"])
+        first[k]   = ||delta_hat_k||         the row the refinement carries (record["first_order_norm"])
+
+    Both are l2 norms of the FULL flow state -- the executed selector S enters the theorem only through tau and
+    sigma -- so the padded channels must be inside these norms while `apriori_run` truncates them away."""
+    chunk, dim, m, draws = 3, ACTION_DIM + 3, 5, 4               # dim > ACTION_DIM: full state != executed chunk
+    flow = StepFlow(chunk * dim, m)
+    g = torch.Generator().manual_seed(11)
+    z = torch.randn(flow.N + 1, draws, chunk, dim, generator=g, dtype=torch.float64)
+    dc_hat = (torch.randn(1, m, generator=g, dtype=torch.float64),)
+    c = FakeContext((torch.zeros(2, m, dtype=torch.float64),))
+    forcing, first = forcing_norms(flow, c, dc_hat, z)
+    assert forcing.shape == (flow.N, draws) and first.shape == (flow.N + 1, draws)
+
+    drive = flow.dt * (dc_hat[0] @ flow.C.T).numpy()[0]          # J^c_k Delta c-hat, the same at every step here
+    assert np.allclose(forcing, np.linalg.norm(drive), atol=1e-12)
+    states = apriori_states(flow, c, dc_hat, z).numpy().reshape(flow.N + 1, draws, -1)
+    assert np.allclose(first, np.linalg.norm(states, axis=2), atol=1e-12)
+    assert np.all(first[0] == 0)                                 # delta_hat_0 = 0
+
+    for i in range(draws):                                       # and the trajectory is the reference recursion
+        J = [np.eye(chunk * dim) + flow.dt * flow.jacobian(z[k, i].flatten(), k).numpy() for k in range(flow.N)]
+        want = first_order_trajectory(lambda k, x, J=J: J[k] @ x, [drive] * flow.N)
+        assert np.allclose(first[:, i], np.linalg.norm(want, axis=1), atol=1e-12)
+
+    # the executed row of apriori_run is the ACTION_DIM prefix of the same states, so its norm is strictly smaller
+    executed = apriori_run(flow, c, dc_hat, z)
+    assert executed.shape == (flow.N + 1, draws, chunk, ACTION_DIM)
+    assert np.all(np.linalg.norm(executed.reshape(flow.N + 1, draws, -1), axis=2)[1:] < first[1:])

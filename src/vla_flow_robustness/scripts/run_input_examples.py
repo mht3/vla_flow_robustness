@@ -26,7 +26,7 @@ from ..perturbations.patch_direction import PATCH, load_directions
 from .run_clouds import display_image
 from .runs import start_run
 
-RAY_SIZES = (0.1, 1.0, 5.0, 20.0, 100.0)
+RAY_SIZES = (0.1, 1.0, 5.0, 20.0, 50.0, 100.0)
 PATCH_SIZES = (0.1, 1.0, 2.0, 5.0, 20.0)     # a patch direction clips beyond ||Delta o|| ~ 5-15
 RAY_FAMILIES = ("brightness", "noise", "contrast", "zoom", "gaussian_blur", "saturation", "hue", "wrist_yaw")
 EXAMPLES = ([ray_condition(f, s) for f in RAY_FAMILIES for s in RAY_SIZES]
@@ -44,18 +44,28 @@ def main():
     ap.add_argument("--directions", type=Path, default=Path("results/patches/directions.npz"))
     ap.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
     ap.add_argument("--frame", default="object_t5_step40", help="a study frame in frame_analysis/frames")
+    ap.add_argument("--sizes", default=None, help="comma list of ||Delta o|| instead of RAY_SIZES")
+    ap.add_argument("--families", default=None, help="comma list of ray families instead of RAY_FAMILIES")
+    ap.add_argument("--no-patches", action="store_true", help="rays only, no patch directions")
     args = ap.parse_args()
+
+    sizes = tuple(float(v) for v in args.sizes.split(",")) if args.sizes else RAY_SIZES
+    families = tuple(args.families.split(",")) if args.families else RAY_FAMILIES
+    examples = [ray_condition(f, s) for f in families for s in sizes]
+    if not args.no_patches:
+        examples += [direction_condition(w, s) for w in ("worst", "random") for s in PATCH_SIZES]
 
     start_run(args.out, checkpoint=args.checkpoint, frame=args.frame)
     policy = load_policy(args.checkpoint, dtype=None, device="cpu")       # the preprocessor is all that runs
     scene = FrameScene(StudyFrame.load(args.frame))
     clean = scene.render()
     o = policy.observe(scene.batch(clean))
-    rays, directions = frame_rays(policy, scene, clean), load_directions(args.directions)
+    rays = frame_rays(policy, scene, clean)
+    directions = None if args.no_patches else load_directions(args.directions)
     reference = {f"ray_{f}": {"level": ref["level"], "du_norm": image_change(o, policy.observe(scene.batch(
         scene.perturbed(clean, ref))))} for f, ref in RAY_REFERENCE.items()}
     images, meta = {}, {}
-    for cond in EXAMPLES:
+    for cond in examples:
         o_prime = observe_condition(policy, scene, clean, cond, directions, rays)
         for name, slot in zip(CAMERA_NAMES, o.cameras, strict=True):
             images[f"{cond['id']}__{name}"] = display_image(o_prime.images[slot][0])

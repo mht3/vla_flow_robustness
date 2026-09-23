@@ -55,6 +55,11 @@ def main():
     ap.add_argument("--set", choices=sorted(SETS), help="a named condition set instead (e.g. another scene of the task)")
     ap.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
     ap.add_argument("--frame", default="object_t5_step40", help="a study frame in frame_analysis/frames")
+    ap.add_argument("--rays", action="store_true",
+                    help="keep the ray conditions of --set instead of dropping them. The rays are the ONLY "
+                         "conditions run_direction_gap gives a joint curvature constant M_flow to, so without "
+                         "this flag no condition anywhere carries both a measured e_k and the constant that "
+                         "eqs. 47-49 claim bounds it, and the claim cannot be checked against a measurement.")
     for name in CHECKS:
         ap.add_argument(f"--no-{name}", dest=name, action="store_false", help=f"skip the {name} residual")
     args = ap.parse_args()
@@ -82,7 +87,11 @@ def main():
 
     meta_path = args.out / "conditions.json"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-    for cond in [c for c in SETS[args.set] if c["op"] != "ray" and not c.get("control")] if args.set else RESIDUAL_CONDITIONS:
+    if args.set:
+        wanted = [c for c in SETS[args.set] if not c.get("control") and (args.rays or c["op"] != "ray")]
+    else:
+        wanted = RESIDUAL_CONDITIONS
+    for cond in wanted:
         if done(meta.get(cond["id"]), cond, checks, args.out):
             continue
         if cond["op"] == "direction":

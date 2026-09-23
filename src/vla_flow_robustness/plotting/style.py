@@ -42,6 +42,37 @@ ARROW_COLOR = {"brightness": BLUE, "noise": ORANGE, "wrist_yaw": "#4a3aa7"}
 # dimensions is about the width of the clean cloud; the shared-noise measurement resolves shifts far below it
 CLEAN_BASELINE = r"unpaired $W_2(P, P)$"
 
+# THE TWO FLOORS, and which one a figure is actually limited by.
+#
+# CLEAN_BASELINE (flow_steps.json["floor"], 0.379 on spatial_t0) is the noise of an UNPAIRED comparison. It is NOT
+# the resolution of these measurements: 223 of that frame's 284 conditions sit at or below it, because the
+# shared-noise pairing removes exactly that variance. Drawn alone it invites the reading that every dot under it
+# is noise, which is wrong.
+#
+# RESOLUTION_FLOOR (flow_steps.json["floors"][family][row], ~5e-6) is the float32 floor of the run along one
+# direction, measured by the family's own ||Delta o|| = 1e-4 control. THAT is what limits the dots, and a panel
+# whose points sit within ten of it is not resolving the shift it claims to draw. Every ||Delta o|| figure draws
+# both, and a marker inside ten floors (collect_figure_data's per-condition "resolved") is drawn hollow.
+RESOLUTION_LABEL = r"float32 floor of this direction ($\times 10$)"
+FLOOR_STYLE = dict(color=FAINT, lw=0.8, ls=(0, (1, 1.8)))
+HOLLOW_LABEL = "hollow: within ten float32 floors (not resolved)"
+RAY_OF = {"brightness": "ray_brightness", "noise": "ray_noise", "wrist_yaw": "ray_wrist_yaw"}
+
+
+def resolution_floor(family, floors, row="0", margin=10.0):
+    """`margin` times the float32 floor of `family`'s direction: the smallest shift the run resolves along it, as
+    collect_figure_data measured it at ||Delta o|| = 1e-4. None where no control was run (an 8-bit operator takes
+    its ray's control; a frame collected before the controls existed has none)."""
+    entry = floors.get(family) or floors.get(RAY_OF.get(family, ""), {})
+    v = (entry or {}).get(row) or (entry or {}).get("0") or (entry or {}).get("1")
+    return margin * float(v) if v else None
+
+
+def resolved(c):
+    """Whether this condition's measured shift clears ten float32 floors of its own direction. None (unknown, no
+    control) counts as resolved, so a frame without controls is not silently drawn all-hollow."""
+    return c.get("resolved") is not False
+
 
 def ramp(color, steps):
     """`steps` shades of one hue from light to full: the sequential encoding of an ordered quantity."""
@@ -94,6 +125,10 @@ def first_order_label(conditions):
 
 
 KNOWN_LABEL = r"$W_2$ bound, measured $\Delta c$"     # driven by the measured Delta c: no M_VLM term
+# bound.B_propagated: T2 and the envelope carry the backbone remainder as a vector through the sampler, so no
+# operator norm over the context. Where it is drawn, eq. 41's curve is labelled by what it charges instead.
+PROPAGATED_LABEL = r"a priori $W_2$ bound, direction kept"
+OPERATOR_SUFFIX = ", operator norms"            # eq. 41 as printed; the equation number belongs in the caption
 
 
 def region_label(conditions):

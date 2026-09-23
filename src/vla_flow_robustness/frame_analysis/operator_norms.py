@@ -178,11 +178,22 @@ def step_norms(policy, c, z, iters=10, seed=0):
 def exact_norms(policy, c_rows, z):
     """tau and sigma of clean_norms exactly, not by power iteration (which approaches a norm from below): both maps end
     in S, 70 rows, so their largest singular value is the square root of the largest eigenvalue of the 70 x 70 Gram
-    matrix G G^T, whose rows G^T e_i one reverse sweep gives for all 70 unit vectors at once (the batch holds them).
-    `c_rows`: the frame context at batch 70 (frame_context(policy, o, 70)); z [N+1, draws, chunk, 32]. Returns
+    matrix G G^T, whose rows G^T e_i reverse sweeps give for the 70 unit vectors. z [N+1, draws, chunk, 32]. Returns
     {"tau": [N, draws], "sigma": [draws]} and, per flow step k = 1..N with S on the executed z_k, "tau_steps"
-    [N, N, draws] and "sigma_steps" [N, draws] as operator_norms.step_norms lays them out."""
+    [N, N, draws] and "sigma_steps" [N, draws] as operator_norms.step_norms lays them out.
+
+    `c_rows` is the frame context at a batch that DIVIDES 70 (frame_context(policy, o, batch)), and that batch is the
+    number of unit rows swept at once. All 70 at once needs ~28 GB on pi0.5 -- the batch-70 prefix cache plus the
+    reverse-mode graph through the action expert -- which does not fit on a 32 GB card next to anything else, so the
+    rows are swept in chunks and only the per-row vectors G^T e_i are kept between them (70 x 1600 floats for tau,
+    70 x |c| for sigma). The Gram matrix needs every row at once, so the chunks are concatenated before `top`; the
+    result does not depend on the chunk size.
+    """
     N, draws, rows = policy.N, z.shape[1], N_EXEC * ACTION_DIM
+    step = c_rows.tensors[0].shape[0]
+    if rows % step:
+        raise ValueError(f"the context's batch {step} must divide the {rows} executed coordinates (1, 2, 5, 7, 10, "
+                         f"14, 35 or 70)")
     unit = torch.zeros(rows, *z.shape[2:], device=z.device, dtype=z.dtype)
     idx = torch.arange(rows, device=z.device)
     unit[idx, idx // ACTION_DIM, idx % ACTION_DIM] = 1.0            # S^T e_i, one executed coordinate per row
@@ -190,19 +201,101 @@ def exact_norms(policy, c_rows, z):
     sigma_steps = torch.zeros(N, draws, device=z.device)
 
     def top(g):                                                   # ||G||_2 from the rows of G^T: sqrt(lambda_max(G G^T))
-        f = g.flatten(1)
-        return torch.linalg.eigvalsh((f @ f.T).double())[-1].clamp_min(0).sqrt().float()
+        return torch.linalg.eigvalsh((g @ g.T).double())[-1].clamp_min(0).sqrt().float()
 
     with sdpa_kernel(SDPBackend.MATH):
         for d in range(draws):
-            flow = CleanFlow(policy, c_rows, z[:, d:d + 1].expand(-1, rows, -1, -1).contiguous())
+            flow = CleanFlow(policy, c_rows, z[:, d:d + 1].expand(-1, step, -1, -1).contiguous())
             for k in range(1, N + 1):                             # S on z_k: sweep back from step k - 1
-                lam, acc = unit.clone(), None
-                for j in range(k - 1, -1, -1):
-                    tau_steps[k - 1, j, d] = top(lam)             # lam = T_{k,j+1}^T S^T e_i
+                lam_rows, acc_rows = [[] for _ in range(k)], []
+                for lo in range(0, rows, step):
+                    lam, acc = unit[lo:lo + step].clone(), None
+                    for j in range(k - 1, -1, -1):
+                        lam_rows[j].append(lam.flatten(1))         # lam = T_{k,j+1}^T S^T e_i, this chunk's rows
+                        lam, gc = flow.vjp(j, lam)
+                        flat = torch.cat([t.flatten(1) for t in gc], 1)
+                        acc = flat if acc is None else acc.add_(flat)
+                    acc_rows.append(acc)
+                for j in range(k):
+                    tau_steps[k - 1, j, d] = top(torch.cat(lam_rows[j], 0))
+                sigma_steps[k - 1, d] = top(torch.cat(acc_rows, 0))
+    return {"tau": tau_steps[-1].cpu().numpy(), "sigma": sigma_steps[-1].cpu().numpy(),
+            "tau_steps": tau_steps.cpu().numpy(), "sigma_steps": sigma_steps.cpu().numpy()}
+
+
+_CHUNK = 1 << 20      # context coordinates contracted at a time, so a float64 block stays under a GiB
+
+
+@torch.no_grad()
+def context_spectrum(policy, c_rows, z, tangents, tol=1e-8):
+    """The FULL singular spectrum of the clean context -> executed-action map, and what each tangent gets from it.
+
+    Write G = S T_{N,1} J^c for the linearised map Delta c -> S delta_N, the same map whose largest singular value
+    `exact_norms` returns as sigma. G is 70 x |c| with |c| ~ 5.3e6, so it has a null space of dimension |c| - 70 and
+    its SMALLEST singular value bounds nothing on its own: a Delta c lying in that null space produces no action
+    change whatever its norm, so ||G Delta c|| >= sigma_min ||Delta c|| is false. What is true is
+
+        ||G Delta c||_2  >=  sigma_min(G) * ||P_row Delta c||_2,
+
+    P_row the orthogonal projection onto G's 70-dimensional row space, and that is the lower bound a direction can
+    actually be certified with. The row-space fraction ||P_row Delta c|| / ||Delta c|| is therefore the property of
+    a direction that decides whether it can move the policy at all; for an isotropic Gaussian in |c| dimensions it
+    is about sqrt(70 / |c|) ~ 0.004 by counting alone.
+
+    The 70 rows G^T e_i come from the same reverse sweeps `exact_norms` runs, so G Delta c is 70 inner products and
+    needs no extra model evaluation. With G = U Sigma V^T from the 70 x 70 Gram matrix, V^T Delta c =
+    Sigma^{-1} U^T (G Delta c), which gives the projection from the same 70 numbers. Singular values below `tol`
+    times the largest are dropped from the projection rather than inverted.
+
+    `tangents` maps a name to a context tangent in Context.tensors layout at batch 1. Returns per draw the spectrum
+    and, per tangent, its gain ||G Delta c|| / ||Delta c||, its row-space fraction, and the certified lower bound.
+    """
+    draws, rows = z.shape[1], N_EXEC * ACTION_DIM
+    step = c_rows.tensors[0].shape[0]
+    if rows % step:
+        raise ValueError(f"the context's batch {step} must divide the {rows} executed coordinates")
+    unit = torch.zeros(rows, *z.shape[2:], device=z.device, dtype=z.dtype)
+    idx = torch.arange(rows, device=z.device)
+    unit[idx, idx // ACTION_DIM, idx % ACTION_DIM] = 1.0
+    flat_tangents = {k: torch.cat([t.flatten() for t in v]).double() for k, v in tangents.items()}
+    out = {"singular_values": [], "tangents": {k: [] for k in tangents}}
+
+    with sdpa_kernel(SDPBackend.MATH):
+        for d in range(draws):
+            flow = CleanFlow(policy, c_rows, z[:, d:d + 1].expand(-1, step, -1, -1).contiguous())
+            acc_rows = []
+            for lo in range(0, rows, step):
+                lam, acc = unit[lo:lo + step].clone(), None
+                for j in range(policy.N - 1, -1, -1):
                     lam, gc = flow.vjp(j, lam)
                     flat = torch.cat([t.flatten(1) for t in gc], 1)
                     acc = flat if acc is None else acc.add_(flat)
-                sigma_steps[k - 1, d] = top(acc)
-    return {"tau": tau_steps[-1].cpu().numpy(), "sigma": sigma_steps[-1].cpu().numpy(),
-            "tau_steps": tau_steps.cpu().numpy(), "sigma_steps": sigma_steps.cpu().numpy()}
+                acc_rows.append(acc)
+            G = torch.cat(acc_rows, 0)                                   # [70, |c|], float32: 2.5 GB at |c| ~ 9e6
+            del acc_rows, flow
+            torch.cuda.empty_cache()
+            # Both contractions run in chunks accumulated in float64. A whole-G .double() is another 5 GB, and a
+            # float32 accumulation over 9e6 terms costs ~1e-5 relative -- tolerable for sigma_max, but sigma_min is
+            # three orders of magnitude smaller here and would inherit that error as a large relative one.
+            gram = torch.zeros(rows, rows, dtype=torch.float64, device=G.device)
+            for lo in range(0, G.shape[1], _CHUNK):
+                block = G[:, lo:lo + _CHUNK].double()
+                gram += block @ block.T
+                del block
+            evals, U = torch.linalg.eigh(gram)                           # ascending
+            sv = evals.clamp_min(0).sqrt()
+            keep = sv > tol * sv[-1]
+            out["singular_values"].append(sv.cpu().numpy())
+            for name, v in flat_tangents.items():
+                Gv = torch.zeros(rows, dtype=torch.float64, device=G.device)    # the first-order action change
+                for lo in range(0, G.shape[1], _CHUNK):
+                    Gv += G[:, lo:lo + _CHUNK].double() @ v[lo:lo + _CHUNK]
+                n_v, n_Gv = float(v.norm()), float(Gv.norm())
+                coeff = (U.T @ Gv)[keep] / sv[keep]                      # V^T Delta c on the kept directions
+                rho = float(coeff.norm()) / n_v
+                out["tangents"][name].append(
+                    {"gain": n_Gv / n_v, "row_fraction": rho, "certified": float(sv[keep][0]) * rho,
+                     "dc_norm": n_v, "response": n_Gv})
+            del G, gram
+            torch.cuda.empty_cache()
+    return out

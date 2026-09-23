@@ -1,15 +1,14 @@
 """The collector's regions: nested sublevel sets from the calibration draws, margins on the clean draws, and the
-shadow ellipses of the PC-plane figure."""
+clean-vs-perturbed data behind the region_overlap figure."""
 
 import numpy as np
 
-from vla_flow_robustness.robustness_bound.region import margin, nll
+from vla_flow_robustness.robustness_bound.region import margin
 from vla_flow_robustness.scripts.collect_figure_data import (
     REGION_COVERAGES,
     region_nll,
-    region_plane,
+    region_overlap,
     regions_from,
-    shadow_ellipse,
 )
 
 
@@ -42,23 +41,7 @@ def test_cylinder_margin_is_the_margin_in_the_component_subspace():
     assert np.allclose(reg[0.95]["d"], margin(reg["density"], reg[0.95]["c"], y))
 
 
-def test_plane_ellipse_is_the_region_for_two_gaussian_components():
-    rng = np.random.default_rng(1)
-    calib = rng.normal(size=(2000, 6)) @ rng.normal(size=(6, 6))
-    reg = regions_from(calib, calib[:300], k=2, density="gaussian")
-    plane = region_plane(reg, calib)
-    for i, q in enumerate(REGION_COVERAGES):
-        p = plane["points"][:, :2] - plane["centre_01"]
-        in_ellipse = np.einsum("ij,jk,ik->i", p, np.linalg.inv(plane["cov_01"]), p) <= 2 * plane[f"c_{q:g}"] * (1 + 1e-9)
-        assert np.array_equal(in_ellipse, plane["member"] <= i)
-    L = np.array([[2.0, 0.0], [0.0, 0.5]])
-    centre, cov2 = shadow_ellipse(reg["density"], L, np.array([0.3, -1.0]))
-    y = (calib[:300] - reg["mu"]) @ reg["components"].T
-    pts = y[nll(reg["density"], y) <= reg[0.7]["c"]] @ L.T + np.array([0.3, -1.0]) - centre
-    assert np.all(np.einsum("ij,jk,ik->i", pts, np.linalg.inv(cov2), pts) <= 2 * reg[0.7]["c"] * (1 + 1e-9))
-
-
-def test_kernel_region_is_a_level_set_of_the_data_with_margins_to_its_boundary():
+def test_kernel_region_is_a_level_set_of_the_data_with_margins_to_its_boundary(tmp_path):
     """A bimodal cloud: the kernel density's 0.7 set is not one ellipse (its grid region has two components), in two
     and in three dimensions; every member's margin is positive and no larger than its distance to the nearest
     non-member, and each projection drawn on a plane holds every member's projection."""
@@ -70,15 +53,15 @@ def test_kernel_region_is_a_level_set_of_the_data_with_margins_to_its_boundary()
         reg = regions_from(calib, calib[:400], k=k)
         assert reg["density"]["kind"] == "kde"
         assert label(reg["density"]["grid_f"] <= reg[0.7]["c"])[1] == 2    # two modes, two pieces: no ellipse does that
-    plane = region_plane(reg, calib)                                       # k = 3: three planes
-    assert [tuple(p) for p in plane["pairs"]] == [(0, 1), (0, 2), (1, 2)]
-    for a_, b_ in plane["pairs"]:
-        proj = plane[f"proj_{a_}{b_}_0.95"]
-        ax_a, ax_b = plane[f"axis_{a_}"], plane[f"axis_{b_}"]
-        pts = plane["points"][plane["member"] <= 2]
-        i = np.clip(np.rint((pts[:, a_] - ax_a[0]) / (ax_a[1] - ax_a[0])).astype(int), 0, len(ax_a) - 1)
-        j = np.clip(np.rint((pts[:, b_] - ax_b[0]) / (ax_b[1] - ax_b[0])).astype(int), 0, len(ax_b) - 1)
-        assert proj[i, j].mean() > 0.99                                    # members project inside the drawn set
+    ov = region_overlap(reg, calib[:400], tmp_path, ids=())                # k = 3, the leading plane
+    a_, b_ = (int(v) for v in ov["pair"])
+    ax_a, ax_b = ov["axis_0"], ov["axis_1"]
+    pts = ov["clean"][ov["clean_inside"]]
+    i = np.clip(np.rint((pts[:, a_] - ax_a[0]) / (ax_a[1] - ax_a[0])).astype(int), 0, len(ax_a) - 1)
+    j = np.clip(np.rint((pts[:, b_] - ax_b[0]) / (ax_b[1] - ax_b[0])).astype(int), 0, len(ax_b) - 1)
+    # the outline is f minimised over the component not drawn, so every member projects inside the drawn set
+    assert np.mean(ov["outline"][i, j] <= ov["c"]) > 0.99
+    assert np.all(ov["outline"] <= reg["density"]["grid_f"].min(axis=2) + 1e-12)
     for q in REGION_COVERAGES:
         d, inside = reg[q]["d"], reg[q]["inside"]
         # the grid margin is a lower bound one cell diagonal short, so the samples nearest the boundary read 0
@@ -86,3 +69,20 @@ def test_kernel_region_is_a_level_set_of_the_data_with_margins_to_its_boundary()
         y = (calib[:400] - reg["mu"]) @ reg["components"].T
         gap = np.min(np.linalg.norm(y[inside][:, None] - y[~inside][None], axis=2), axis=1)
         assert np.all(d[inside] <= gap + 1e-9)                               # never above the true distance
+
+
+def test_overlap_carries_the_perturbed_cloud_and_the_membership_Q_counts(tmp_path):
+    """region_overlap's per-condition entries are the executed chunks of that run in the region's coordinates, and
+    their membership is the one Q(A_c) is the mean of."""
+    rng = np.random.default_rng(5)
+    calib = rng.normal(size=(2000, 70)) @ rng.normal(size=(70, 70))
+    clean = rng.normal(size=(256, 70))
+    reg = regions_from(calib, clean, k=3)
+    z_prime = rng.normal(size=(4, 256, 10, 7)) + 0.4                    # [steps, draws, chunk, action dims]
+    np.savez(tmp_path / "cond_a.npz", z_prime=z_prime)
+    ov = region_overlap(reg, clean, tmp_path, ids=("cond_a", "absent"))
+    assert "pts_absent" not in ov                                        # a condition the run never produced
+    a_prime = z_prime[-1].reshape(256, -1)
+    assert np.allclose(ov["pts_cond_a"], ((a_prime - reg["mu"]) @ reg["components"].T)[:, :3])
+    assert np.array_equal(ov["in_cond_a"], region_nll(reg, a_prime) <= ov["c"])
+    assert np.array_equal(ov["clean_inside"], reg[0.95]["inside"]) and ov["P_A"] == reg[0.95]["P_A"]

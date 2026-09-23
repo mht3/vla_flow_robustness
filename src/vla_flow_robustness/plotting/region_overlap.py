@@ -1,0 +1,92 @@
+"""The clean action region against the perturbed distribution: what Theorem 2 is measuring, drawn.
+
+One panel per size of the same perturbation, on the leading two principal components of the clean executed chunk
+(action units). Each panel holds the same three things:
+
+  the boundary of A_c, the clean distribution's 95% highest-density region (Section 3.4);
+  the clean executed chunks P, in blue, the sample P-hat(A_c) and the margins of Theorem 2 are measured on;
+  the perturbed executed chunks Q, in orange, on the SAME flow noise, so a point and its clean partner differ only
+  by the perturbation.
+
+Q(A_c) is the share of orange inside the region, which is what probability_mass.py plots against ||Delta o||; this
+figure is the same quantity at three sizes, in the space the actions live in. The panels share one frame and one
+pair of limits, so the shift between them is comparable by eye.
+
+The curve is the boundary of the region's SHADOW on the plane (f minimized over the component not drawn, at the
+same level c) -- a point of A_c always lies inside it, but membership is decided in all three components, so a
+point drawn inside the curve can still be outside the set. The curve is the aid; the Q-hat in each panel title is
+the measurement.
+"""
+
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.lines import Line2D
+
+from .style import BLUE, GRID, INK, MUTED, ORANGE, TEXTW, save, use_style
+
+CLEAN, PERTURBED = BLUE, ORANGE          # two categorical hues: CVD dE 24.7, normal-vision dE 33.6, both >= 3:1
+DOT = dict(s=2.4, lw=0, rasterized=True)
+
+
+def rows_of(mass, coverage, ids):
+    """The probability_mass rows of `ids`, in that order: ||Delta o||, the measured Q(A_c) and Theorem 2 at W2."""
+    by_id = {r["id"]: r for r in mass["regions"][f"{float(coverage):g}"]["rows"]}
+    return [by_id[i] for i in ids if i in by_id]
+
+
+def plot(ov, mass, out, name=None, ids=None, certificate=False):
+    """`ids` picks which of the collected sizes to draw; `certificate` adds what Theorem 2 returns at the measured
+    W2 to each panel title. That is the `_true` variant, and it is drawn at sizes where the theorem still returns
+    something -- what the a priori budget does instead is the companion figure's business, not this one's."""
+    use_style(7.5, 0.7)
+    coverage = float(ov["coverage"])
+    ids = [str(i) for i in (ids if ids is not None else ov["ids"]) if f"pts_{i}" in ov]
+    rows = rows_of(mass, coverage, ids)
+    if not rows:
+        return
+    a, b = (int(v) for v in ov["pair"])
+    clean = ov["clean"]
+    clouds = [ov[f"pts_{r['id']}"] for r in rows]
+    everything = np.vstack([clean, *clouds])
+    # Limits from the data's own extent rather than a symmetric range: the shift is one-sided, and a symmetric box
+    # spends half the height on empty space the equal aspect then charges the panels for.
+    span = [(everything[:, i].min(), everything[:, i].max()) for i in (a, b)]
+    lim = [(lo - 0.08 * (hi - lo), hi + 0.08 * (hi - lo)) for lo, hi in span]
+
+    fig, axs = plt.subplots(1, len(rows), figsize=(TEXTW, 2.45), squeeze=False,
+                            gridspec_kw=dict(wspace=0.30))
+    fig.subplots_adjust(left=0.085, right=0.995, top=0.80, bottom=0.175)
+    for ax, r, q in zip(axs[0], rows, clouds, strict=True):
+        ax.scatter(q[:, a], q[:, b], color=PERTURBED, alpha=0.5, zorder=2, **DOT)
+        ax.scatter(clean[:, a], clean[:, b], color=CLEAN, alpha=0.5, zorder=3, **DOT)
+        ax.contour(ov["axis_0"], ov["axis_1"], ov["outline"].T,           # the region, on top of both clouds
+                   levels=[float(ov["c"])], colors=[INK], linewidths=1.1, zorder=4,
+                   linestyles="solid")     # contour dashes NEGATIVE levels, and -log p is negative wherever p > 1
+        title = [fr"$\|\Delta o\|_2 = {r['du_norm']:.4g}$", fr"$\hat Q(A_c) = {100 * r['Q']:.1f}\%$"]
+        if certificate:
+            # A vacuous certificate is written as such: ">= 0%" reads as a result and this is the absence of one.
+            title.append(fr"Theorem 2 $\geq {100 * r['bound_at_w2']:.0f}\%$" if r["bound_at_w2"] > 0
+                         else r"Theorem 2: vacuous")
+        ax.set_title("\n".join(title), fontsize=6.4, pad=3.5, color=INK, linespacing=1.5)
+        ax.set_xlabel(f"PC{a + 1} (action units)", fontsize=6.8, labelpad=1.5)
+        ax.set_xlim(*lim[0])
+        ax.set_ylim(*lim[1])
+        ax.set_aspect("equal", adjustable="box")            # the same action units on both axes
+        for axis, (lo, hi) in zip((ax.xaxis, ax.yaxis), lim, strict=True):
+            axis.set_ticks([t for t in (-0.5, 0.0, 0.5) if lo < t < hi])
+        ax.grid(alpha=0.6, color=GRID, lw=0.5)
+        ax.tick_params(length=2, width=0.5, pad=1.5, labelsize=6.0, colors=MUTED)
+    axs[0][0].set_ylabel(f"PC{b + 1}", fontsize=6.8, labelpad=1.0)
+
+    handles = [Line2D([], [], ls="", marker="o", ms=3.0, mew=0, color=CLEAN),
+               Line2D([], [], ls="", marker="o", ms=3.0, mew=0, color=PERTURBED),
+               Line2D([], [], color=INK, lw=1.1)]
+    labels = [fr"clean $P$ ({len(clean)} draws)", r"perturbed $Q$, same noise",
+              # "Projection", not "A_c": membership is decided in all three components and this curve is the
+              # 2-D projection of that set, which every member lies inside but non-members can too.
+              r"Projection of $P(A_c)$ log density level set"]
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.018), ncol=3,
+               fontsize=6.2, columnspacing=1.5, handlelength=1.8, borderaxespad=0.1, labelcolor=INK)
+    # Which budget the theorem is read at. The a priori B is vacuous at every size drawn, so saying only
+    # "Theorem 2" would credit the certificate with a number the a priori bound does not deliver.
+    save(fig, out, name or ("region_overlap_true" if certificate else "region_overlap"), tight=False)
