@@ -132,7 +132,7 @@ OPERATOR_SUFFIX = ", operator norms"            # eq. 41 as printed; the equatio
 
 
 def region_label(conditions):
-    """The same distinction for the curve of Theorem 2: it turns a bound on W2 into a bound on Q(A_c), and a
+    """The same distinction for the curve of Theorem 2: it turns a bound on W2 into a bound on Q(A_τ), and a
     prediction of W2 into a prediction."""
     estimated = driver(conditions) == "estimated"
     if has_slack(conditions):
@@ -194,6 +194,5 @@ def save(fig, out, name, tight=True):
             if box.x0 < fig.bbox.x0 - 1 or box.x1 > fig.bbox.x1 + 1:
                 raise ValueError(f"{name}: the legend is {box.width / fig.dpi:.2f} in wide and leaves the figure")
     kw = {"bbox_inches": text_width_bbox(fig)} if tight else {}
-    fig.savefig(out / f"{name}.pdf", **kw)
-    fig.savefig(out / f"{name}.png", dpi=200, **kw)
+    fig.savefig(out / f"{name}.pdf", **kw)                  # PDF only: the paper's figures (no PNG copies)
     plt.close(fig)

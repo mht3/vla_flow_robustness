@@ -12,11 +12,11 @@
                          W2 and, per first-order row 1-3, per flow step k the rms of S delta_k, S delta_hat_k, the
                          accumulated residual, S phi_k; B and rho, and beside B the direction-keeping
                          B_propagated (T2 and the envelope from run_propagated_curvature)
-    probability_mass.json  per clean coverage (0.7, 0.8, 0.95): the sublevel set A_c of -log p for the Gaussian
+    probability_mass.json  per clean coverage (0.7, 0.8, 0.95): the sublevel set A_τ of -log p for the Gaussian
                          density of the leading REGION_PCS principal components of the clean chunk, fitted to
-                         results/calibration (its level c, P-hat(A_c)), and per condition Q(A_c), its
+                         results/calibration (its level c, P-hat(A_τ)), and per condition Q(A_τ), its
                          Clopper-Pearson lower bound and Theorem 2 at B (eq. 53, sample form eq. 60)
-    region_overlap_<q>.npz  per coverage in REGION_OVERLAP_COVERAGES: the clean region A_c on the leading PC
+    region_overlap_<q>.npz  per coverage in REGION_OVERLAP_COVERAGES: the clean region A_τ on the leading PC
                          plane, the clean executed chunks, and the perturbed cloud Q at REGION_OVERLAP_IDS with
                          its membership (the region_overlap figures)
     flow_residuals.json  per condition, per flow step: the rms and n_eff of the local residuals e^zz, e^cc, e^zc of
@@ -52,8 +52,8 @@ FAMILIES = {"aug_brightness_both": "brightness", "aug_noise_both": "noise", "cam
 MEASURED = ("du_norm", "du_rel", "dc_fro", "dc_fro_rel", "dc_op", "patch")      # "patch": patch directions only
 N_PLANE = N_EXEC * ACTION_DIM
 ROWS = ("1", "2", "3")                          # first-order rows of frame_analysis/flow_steps
-REGION_COVERAGES = (0.7, 0.8, 0.95)           # clean coverage of the sublevel sets A_c compared (Section 4.3)
-REGION_PCS = 3            # the density behind A_c is that of the leading principal components of the clean chunk
+REGION_COVERAGES = (0.7, 0.8, 0.95)           # clean coverage of the sublevel sets A_τ compared (Section 4.3)
+REGION_PCS = 3            # the density behind A_τ is that of the leading principal components of the clean chunk
 REGION_DENSITY = "kde"    # "kde" (two or three components: the data's own level sets) or "gaussian" (ellipsoids)
 MASS_ALPHA = 0.05
 
@@ -138,16 +138,16 @@ def prior_row(apriori, prior, m, cid, n):
 FRAMES = Path(__file__).resolve().parents[1] / "frame_analysis" / "frames"
 
 
-def regions_from(calib, clean, k=REGION_PCS, density=REGION_DENSITY):
-    """The clean action regions of Section 3.4, A_c = {a : f(a) <= c} with f = -log p of a density of the leading k
+def regions_from(calib, clean, k=REGION_PCS, density=REGION_DENSITY, coverages=REGION_COVERAGES):
+    """The clean action regions of Section 3.4, A_τ = {a : f(a) <= c} with f = -log p of a density of the leading k
     principal components of the clean executed chunk -- a kernel density estimate (the data's own level sets; two
     or three components) or a Gaussian: the components and the density come from the first half of the calibration draws,
     the level c of each coverage from the second half, and on the clean flow-steps draws `clean` (independent of
-    both) the membership, P-hat(A_c) and the margins d_i that Theorem 2 needs.
+    both) the membership, P-hat(A_τ) and the margins d_i that Theorem 2 needs.
 
     In the executed chunk's 70 dimensions the Gaussian's smallest eigenvalue is ~1e-5 (near-deterministic action
     coordinates), so the Euclidean margin to the full ellipsoid is set by that direction (~0.01 action units) and
-    Theorem 2 is empty at every measured W2, while Q(A_c) barely moves: the perturbations do not act along those
+    Theorem 2 is empty at every measured W2, while Q(A_τ) barely moves: the perturbations do not act along those
     coordinates. On the leading components the region is a cylinder over a k-dimensional ellipsoid; its margin is the
     distance to the set inside the component subspace (an orthogonal projection never shortens a displacement, and
     the nearest exit lies in the subspace), and for k = 2 the region is the set the region_overlap figure draws.
@@ -160,7 +160,7 @@ def regions_from(calib, clean, k=REGION_PCS, density=REGION_DENSITY):
     dens = (fit_kde if density == "kde" and k in (2, 3) else fit_density)(project(calib[:half]))
     out = {"density": dens, "mu": mu, "components": components, "n_fit": half, "n_level": len(calib) - half}
     f = nll(dens, project(clean))
-    for q in REGION_COVERAGES:
+    for q in coverages:
         c = level(dens, project(calib[half:]), q)
         inside = f <= c
         out[q] = {"c": c, "P_A": float(inside.mean()), "inside": inside, "d": margin(dens, c, project(clean))}
@@ -182,14 +182,14 @@ REGION_OVERLAP_COVERAGES = (0.95, 0.8)      # the sets nest, so a lower coverage
 
 
 def region_overlap(reg, clean, run, ids=REGION_OVERLAP_IDS, coverage=REGION_OVERLAP_COVERAGE, pair=(0, 1)):
-    """The region_overlap figure's data: the clean region A_c against the perturbed cloud Q at a few sizes.
+    """The region_overlap figure's data: the clean region A_τ against the perturbed cloud Q at a few sizes.
 
     One plane (the leading two components by default, which is where the brightness shift lives), the clean
-    executed chunks that P-hat(A_c) and the margins are measured on, and each perturbed cloud in the same
-    coordinates, with the membership f(a) <= c that each Q(A_c) counts.
+    executed chunks that P-hat(A_τ) and the margins are measured on, and each perturbed cloud in the same
+    coordinates, with the membership f(a) <= c that each Q(A_τ) counts.
 
     `outline` is f minimized over the components not drawn, whose sublevel set at the same c is exactly the SHADOW
-    of A_c on the plane: every point of A_c lies inside that curve, but membership is decided in all REGION_PCS
+    of A_τ on the plane: every point of A_τ lies inside that curve, but membership is decided in all REGION_PCS
     components, so a point inside the curve can be outside the set -- by 2.3 points of the cloud at the smallest
     size drawn here and 8.8 at the largest, always in the figure's favour, which is why the figure names it a
     shadow. The curve is the aid; the Q in the panel title is the measurement. Minimizing f rather than projecting
@@ -346,7 +346,7 @@ def collect_flow_steps(run, calibration, directions, out, gap=None, ec_dir=None,
     say). Beside B, bound.B_propagated keeps the backbone remainder's direction in T2 and in the envelope
     (run_propagated_curvature via `propagated`; flow_deviation form="segment", segment=True). Control conditions
     go to "floors", not to the curves.
-    probability_mass.json: for each clean coverage of REGION_COVERAGES the sublevel set A_c and per condition Q(A_c),
+    probability_mass.json: for each clean coverage of REGION_COVERAGES the sublevel set A_τ and per condition Q(A_τ),
     its Clopper-Pearson bound and Theorem 2 at B, at the ends of its interval, at the paired RMS and at the bound
     with the true Delta c."""
     meta = json.loads((run / "conditions.json").read_text())

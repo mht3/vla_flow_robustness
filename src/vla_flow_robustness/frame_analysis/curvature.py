@@ -405,6 +405,234 @@ def ball_flow_curvature(policy, c, z, iters=8, inner=4, seed=0):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# The worst case over the flow-state deviation alone, with the context change KNOWN. The residual of one Euler step
+# is bounded by grad^2 u[x, x] at x = [delta_k; Delta c], and by blocks
+#
+#   ||grad^2 u[x, x]|| <= ||H_cc[Delta c, Delta c]|| + 2 ||delta_k|| ||H_zc[., Delta c]||_op + ||delta_k||^2 ||H_zz||_op,
+#
+# directional in the known Delta c and worst case over delta_k through the two operator norms. The ball constant
+# above is instead worst case over the context direction too. Exactly (a context stage at z_k, then a state stage at
+# c' = c + Delta c), the constants are A = sup_s ||H_cc(z_k, c + s Delta c)[Delta c, Delta c]||, B = ||Delta c|| times
+# sup_s ||H_zc(z_k, c + s Delta c)[., Delta c-hat]||_op and C = sup ||H_zz||_op over the states within r_k of z_k at c';
+# state_block_curvature and mixed_block_norm evaluate theirs at the point they are given (run_context_worst_delta: the
+# clean point), by power iteration from below.
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def joint_hvp(policy, c, zk, k, y, dz, dc):
+    """(H^y [dz; dc]) split into its (state, context) parts, for the Hessian H^y = grad^2 <y, u_{t_k}> of the scalar
+    <y, u> at the clean point (zk, c): a jvp along (dc, dz) of the vjp of the velocity at y, the ball's product.
+    Padded prefix tokens are masked; the checkpoint's v is -u, so the sign is flipped."""
+    keep = c.pad[0].bool().view(1, 1, -1, 1)
+
+    def grad(tensors, q):
+        with torch.enable_grad():
+            gc, gz = torch.func.vjp(lambda tt, x: policy.velocity(c.with_tensors(tt), x, k), tensors, q)[1](y)
+        return gz, gc
+
+    with torch.enable_grad():
+        _, (gz, gc) = torch.func.jvp(grad, (c.tensors, zk), (dc, dz))
+    return -gz, tuple(-g * keep for g in gc)
+
+
+@torch.no_grad()
+def state_block_curvature(policy, c, z, iters=5, inner=4, seed=0):
+    """||H_zz||_op per flow step and draw, [N, draws]: sup over unit STATE directions v_z of ||grad^2 u[v_z, v_z]||
+    at the clean states, by the ball's alternating power method with the context block held at zero. A power
+    method from below, like the ball: a lower estimate of the sup."""
+    batch = c.batch
+    assert z.shape[1] % batch == 0, "number of draws must be a multiple of the batch"
+    gen = torch.Generator(device=z.device).manual_seed(seed)
+    zero_c = zeros_like_tuple(c.tensors)
+    out = []
+    with sdpa_kernel(SDPBackend.MATH):
+        for start in range(0, z.shape[1], batch):
+            zb = z[:, start:start + batch]
+            steps = []
+            for k in range(policy.N):
+                zk = zb[k]
+                v_z = unit(torch.randn(zk.shape, device=zk.device, dtype=zk.dtype, generator=gen))
+                best = torch.zeros(batch, device=zk.device, dtype=torch.float64)
+                for _ in range(iters):
+                    resp = hessian_response(policy, c, zk, k, (v_z, None))
+                    best = torch.maximum(best, row_norm(resp))
+                    y = unit(resp)
+                    for _ in range(inner):
+                        v_z = unit(joint_hvp(policy, c, zk, k, y, v_z, zero_c)[0])
+                    del resp, y
+                steps.append(best)
+            torch.cuda.empty_cache()
+            out.append(torch.stack(steps).cpu())
+    return torch.cat(out, 1).numpy()
+
+
+@torch.no_grad()
+def mixed_block_norm(policy, c, z, dc, iters=8, seed=0):
+    """||H_zc[., Delta c-hat]||_op per flow step and draw, [N, draws], at the clean states: the largest singular value
+    of the linear map L delta = grad^2 u[(delta, 0), (0, Delta c-hat)] on the flow state, Delta c-hat = Delta c /
+    ||Delta c|| (masked), by power iteration on L^T L. L^T y is the state part of H^y [0; Delta c-hat]. From below."""
+    batch = c.batch
+    assert z.shape[1] % batch == 0, "number of draws must be a multiple of the batch"
+    gen = torch.Generator(device=z.device).manual_seed(seed)
+    w = masked_context(c, dc)
+    w = tuple(t / row_norm(w).float().clamp_min(1e-30).view(-1, *[1] * (t.dim() - 1)) for t in w)
+    out = []
+    with sdpa_kernel(SDPBackend.MATH):
+        for start in range(0, z.shape[1], batch):
+            zb = z[:, start:start + batch]
+            steps = []
+            for k in range(policy.N):
+                zk = zb[k]
+                d = unit(torch.randn(zk.shape, device=zk.device, dtype=zk.dtype, generator=gen))
+                best = torch.zeros(batch, device=zk.device, dtype=torch.float64)
+                for _ in range(iters):
+                    ld = hessian_response(policy, c, zk, k, (d, None), (None, w))
+                    best = torch.maximum(best, row_norm(ld))
+                    d = unit(joint_hvp(policy, c, zk, k, ld, torch.zeros_like(zk), w)[0])     # L^T L d
+                    del ld
+                steps.append(best)
+            torch.cuda.empty_cache()
+            out.append(torch.stack(steps).cpu())
+    return torch.cat(out, 1).numpy()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The tube constant of Theorem 1 (draft 21, eqs. 35-41). With the context change known, the one-step residual is
+#
+#   e_k = h int_0^1 (1 - s) grad^2 u(x_k + s w)[w, w] ds,   w = (delta_k, Delta c),  x_k = (z_k, c),
+#
+# and delta_k is unknown only up to the tube ||delta_k - delta-hat_k||_F <= r_k around the first-order prediction, so
+#
+#   M-bar_k = sup_{s in [0, 1], ||d - delta-hat_k||_F <= r_k} ||grad^2 u(x_k + s w)[w, w]||_F,   w = (d, Delta c),
+#   r_0 = 0,  r_{k+1} = ||J^z_k||_op r_k + (h/2) M-bar_k,
+#
+# the magnitude of w included. The radius at step k depends on the constants before it, so the steps are sequential.
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def tube_response(policy, c, zk, k, d, w, s):
+    """grad^2 u(z_k + s d, c + s Delta c)[(d, Delta c), (d, Delta c)], [B, chunk, 32]; `w` the masked Delta c at c's
+    batch."""
+    return hessian_response(policy, shifted_context(c, w, s), zk + s * d, k, (d, w))
+
+
+def tube_flow_curvature(policy, c, ch, z, states, dc, a, h, s_grid=S_GRID, steps=2, moving_point=False, eps=0.05,
+                        refine_interior=False):
+    """M-bar_k and the radii of the tube recursion, per flow step and draw.
+
+    For each step k in order:
+
+    1. the centre value (d = delta-hat_k) at every s of `s_grid`, and with `refine_interior`, where a draw's centre
+       peaks at an interior s, also at that s +- half a grid step (interior peaks occur at ||Delta c||_F >~ 350);
+    2. where r_k > 0, an ascent over e = d - delta-hat_k in the Frobenius ball ||e|| <= r_k at s = 0, s = 1 and every
+       s some draw's centre peaks at. Each step takes the response F = grad^2 u(x)[w, w] at the current point
+       x = x_k + s w, its unit direction y, and the gradient of <y, F> in d: 2 (H^y w)_z with the evaluation point held
+       fixed (one forward-over-reverse product, joint_hvp), plus with `moving_point` the point's own motion
+       s (d/dtau)(H^y(x_k + tau w) w)_z by a backward difference at s - eps (a second product); then e = r_k unit(that)
+       -- the exact maximiser of the linearised objective over the ball -- and the exact ||F|| there. The first step
+       also evaluates -e and continues from the better of the two.
+
+    Every value kept is the exact ||F|| at an admissible (s, d), the moving point included; M-bar_k is the largest: a
+    max over admissible points, a lower estimate of the tube's sup, and at r_k = 0 the predicted segment's value
+    exactly. (Reverse mode through the double jvp, for the full gradient, does not fit a 32 GB card.)
+
+    Evaluations run at c's batch (16), the Hessian-vector products at ch's (4, forward-over-reverse is the memory
+    peak). `states` [N+1, draws, chunk, 32] is delta-hat (apriori.apriori_states, on the GPU); `a` [N, draws] is
+    ||J^z_k||_op. Returns {"M_bar" [N, draws], "r" [N+1, draws], "M_pred" [N, draws] (the centre value, max over
+    s_grid), "profile" [S, N, draws] (the best value at each s of s_grid), "gain" [N, draws] = M_bar / M_pred,
+    "winner" [N, draws] (0 the centre, 1 the first step, 2 its antipode, 3 a later step), "s_best" [N, draws]}."""
+    B, b = c.batch, ch.batch
+    assert z.shape[1] % B == 0 and B % b == 0, "draws must be a multiple of c's batch, and c's batch of ch's"
+    w, wh = masked_context(c, dc), masked_context(ch, dc)
+    a = torch.as_tensor(np.asarray(a), dtype=torch.float64)
+    half = (s_grid[1] - s_grid[0]) / 2
+    out = {key: [] for key in ("M_bar", "r", "M_pred", "profile", "winner", "s_best")}
+
+    def direction(zk, k, d, y, s):
+        """The ascent direction at (s, d) for the response direction y, [B, chunk, 32], in chunks of ch's batch."""
+        chs = shifted_context(ch, wh, s)
+        g = torch.cat([joint_hvp(policy, chs, zk[j:j + b] + s * d[j:j + b], k, y[j:j + b], d[j:j + b], wh)[0]
+                       for j in range(0, B, b)])
+        if moving_point and s > 0:
+            chm = shifted_context(ch, wh, s - eps)
+            gm = torch.cat([joint_hvp(policy, chm, zk[j:j + b] + (s - eps) * d[j:j + b], k, y[j:j + b], d[j:j + b],
+                                      wh)[0] for j in range(0, B, b)])
+            g = 2 * g + s * (g - gm) / eps
+            del chm, gm
+        return g
+
+    with sdpa_kernel(SDPBackend.MATH):
+        for start in range(0, z.shape[1], B):
+            zb, db = z[:, start:start + B], states[:, start:start + B]
+            r = torch.zeros(B, dtype=torch.float64, device=z.device)
+            store = {key: [] for key in out}
+            store["r"].append(r.clone())
+            for k in range(policy.N):
+                zk, dk = zb[k], db[k]
+                val, resp = {}, {}
+                with torch.no_grad():
+                    for s in s_grid:
+                        resp[s] = tube_response(policy, c, zk, k, dk, w, s)
+                        val[s] = row_norm(resp[s])
+                    grid = torch.stack([val[s] for s in s_grid])
+                    peaks = {s_grid[i] for i in grid.argmax(0).tolist()}
+                    for s0 in sorted(p for p in peaks if 0 < p < 1) if refine_interior else ():   # off: the grid
+                        for s in (s0 - half, s0 + half):
+                            if s not in val:
+                                resp[s] = tube_response(policy, c, zk, k, dk, w, s)
+                                val[s] = row_norm(resp[s])
+                code_of = {s: torch.zeros(B, dtype=torch.int8, device=z.device) for s in val}   # 0: the centre
+                pred_k = grid.max(0).values
+                ss = sorted(val)
+                best_s = torch.tensor(ss, device=z.device)[torch.stack([val[s] for s in ss]).argmax(0)]
+                if float(r.max()) > 0:
+                    rr = r.float().view(-1, *[1] * (dk.dim() - 1))
+                    ascend = sorted({0.0, 1.0} | {float(v) for v in best_s.tolist()})
+                    for s in ascend:
+                        e, F = torch.zeros_like(dk), resp[s]
+                        for i in range(steps):
+                            g = direction(zk, k, dk + e, unit(F), s)
+                            e = rr * unit(g)                                  # the linearisation's maximiser
+                            del g
+                            with torch.no_grad():
+                                F = tube_response(policy, c, zk, k, dk + e, w, s)
+                                v = row_norm(F)
+                                code = torch.full((B,), 1 if i == 0 else 3, dtype=torch.int8, device=z.device)
+                                if i == 0:                                   # the opposite side; go on from the better
+                                    Fm = tube_response(policy, c, zk, k, dk - e, w, s)
+                                    vm = row_norm(Fm)
+                                    flip = vm > v
+                                    e = torch.where(flip.view(-1, *[1] * (dk.dim() - 1)), -e, e)
+                                    F = torch.where(flip.view(-1, *[1] * (F.dim() - 1)), Fm, F)
+                                    code = torch.where(flip, torch.full_like(code, 2), code)
+                                    v = torch.maximum(v, vm)
+                                    del Fm
+                                up = v > val[s]
+                                val[s] = torch.where(up, v, val[s])
+                                code_of[s] = torch.where(up, code, code_of[s])
+                    del resp
+                ss = sorted(val)
+                allv = torch.stack([val[s] for s in ss])
+                best_k = allv.max(0).values
+                at = allv.argmax(0)
+                best_s = torch.tensor(ss, device=z.device, dtype=torch.float64)[at]
+                winner = torch.stack([code_of[s] for s in ss]).gather(0, at.view(1, -1))[0]
+                store["M_bar"].append(best_k)
+                store["M_pred"].append(pred_k)
+                store["profile"].append(torch.stack([val[s] for s in s_grid]))
+                store["winner"].append(winner)
+                store["s_best"].append(best_s)
+                r = a[k, start:start + B].to(r.device) * r + h / 2 * best_k            # eq. 40
+                store["r"].append(r.clone())
+                torch.cuda.empty_cache()
+            for key in out:
+                out[key].append(torch.stack(store[key], 1 if key == "profile" else 0).cpu())
+    res = {key: torch.cat(v, -1).numpy() for key, v in out.items()}
+    res["gain"] = res["M_bar"] / np.maximum(res["M_pred"], 1e-300)
+    return res
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # The backbone remainder carried through the sampler WITH its direction (T2 of eq. 41 and the drive of eq. 40).
 #
 # Eq. 41 multiplies the size of the backbone curvature, (1/2) M^VLM ||Delta o||^2, by sigma, the gain of the WORST

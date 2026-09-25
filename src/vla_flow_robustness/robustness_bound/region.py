@@ -1,6 +1,6 @@
 """Probability mass of a clean action region under the perturbed distribution Q (Section 3.4 of the paper).
 
-The region is a sublevel set A_c = {a : f(a) <= c} of f(a) = -log p(a), a highest-density region of the clean
+The region is a sublevel set A_τ = {a : f(a) <= c} of f(a) = -log p(a), a highest-density region of the clean
 action distribution (Hyndman 1996). Two densities p are available on the executed chunk's coordinates (or on its
 leading principal components, collect_figure_data.regions_from):
 
@@ -10,16 +10,16 @@ leading principal components, collect_figure_data.regions_from):
                   fine grid (a lower bound, one grid diagonal short, which the paper allows); two dimensions exactly,
                   three by binning onto a 128^3 grid and smoothing with the (separable, since the components are
                   uncorrelated) kernel, f then interpolated on the grid for points too;
-    fit_density   a Gaussian (Ledoit-Wolf shrunk covariance): f is the Mahalanobis half-square, A_c an ellipsoid, and
+    fit_density   a Gaussian (Ledoit-Wolf shrunk covariance): f is the Mahalanobis half-square, A_τ an ellipsoid, and
                   d(a) the exact distance to it.
 
-c is the empirical `coverage` quantile of f on held-out clean draws, so P(A_c) ~ coverage, and the sets of
+c is the empirical `coverage` quantile of f on held-out clean draws, so P(A_τ) ~ coverage, and the sets of
 increasing coverage nest.
 
 Theorem 2 (probability bound from a Wasserstein-2 budget): if W2(P, Q) <= B then
 
-    Q(A_c) >= sup_{lambda >= 0} { E_{a ~ P}[ min{1, lambda d(a)^2} ] - lambda B^2 },
-    d(a) = inf_{a' not in A_c} ||a - a'||_2   (0 outside A_c),
+    Q(A_τ) >= sup_{lambda >= 0} { E_{a ~ P}[ min{1, lambda d(a)^2} ] - lambda B^2 },
+    d(a) = inf_{a' not in A_τ} ||a - a'||_2   (0 outside A_τ),
 
 the worst case over the W2 ball (Blanchet & Murthy 2017). With M clean samples the expectation is the mean of eq. 60.
 The objective is concave and piecewise linear in lambda, with kinks at lambda = 1 / d_i^2 and slope -B^2 past the
@@ -121,7 +121,7 @@ def level(density, held_out, coverage):
 
 
 def margin(density, c, a, iters=200):
-    """d(a): the Euclidean distance from a to the boundary {f = c} for a inside A_c, 0 outside, [M].
+    """d(a): the Euclidean distance from a to the boundary {f = c} for a inside A_τ, 0 outside, [M].
 
     For the kernel density the set is rasterised on its grid and the distance to the nearest cell outside it read
     from a Euclidean distance transform, less one cell diagonal (the boundary may lie anywhere in the cells the
@@ -162,8 +162,13 @@ def margin(density, c, a, iters=200):
 
 
 def kde_margin(density, c, a):
-    """The kernel density's margins: the distance transform of {f <= c} on the grid, sampled at each point's cell,
-    less one cell diagonal; 0 for points outside the set (by the exact f) or the grid."""
+    """The kernel density's margins: the distance transform of {f <= c} on the grid, read at each point's nearest
+    node, less the point's distance to that node and one cell diagonal; 0 for points outside the set (by the exact f)
+    or the grid.
+
+    A lower bound on d(a): f is interpolated linearly in each cell, so a point with f > c has a cell corner with
+    f > c, one diagonal away at most; the node's distance to the nearest outside node, less the point's distance to
+    the node, bounds the point's distance to that corner from below."""
     a = np.atleast_2d(np.asarray(a, dtype=np.float64))
     inside_grid = density["grid_f"] <= c
     edt = distance_transform_edt(inside_grid, sampling=density["spacing"])
@@ -171,7 +176,9 @@ def kde_margin(density, c, a):
     idx = [np.rint((a[:, k] - ax[0]) / sp[k]).astype(int) for k, ax in enumerate(density["axes"])]
     covered = np.all([(i >= 0) & (i < len(ax)) for i, ax in zip(idx, density["axes"], strict=True)], axis=0)
     d = np.zeros(len(a))
-    d[covered] = edt[tuple(i[covered] for i in idx)] - float(np.sqrt(np.sum(sp**2)))
+    nodes = np.stack([ax[i[covered]] for ax, i in zip(density["axes"], idx, strict=True)], axis=1)
+    d[covered] = (edt[tuple(i[covered] for i in idx)] - np.linalg.norm(a[covered] - nodes, axis=1)
+                  - float(np.sqrt(np.sum(sp**2))))
     d = np.maximum(d, 0.0)
     d[nll(density, a) > c] = 0.0
     return d
@@ -195,8 +202,8 @@ def mass_bound(d, B):
 
 
 def transport_curve(d):
-    """theta(j), j = 0..M: the cheapest squared transport cost of moving j of the M clean samples out of A_c, from
-    their sorted margins (a sample outside A_c has margin 0 and leaves for free)."""
+    """theta(j), j = 0..M: the cheapest squared transport cost of moving j of the M clean samples out of A_τ, from
+    their sorted margins (a sample outside A_τ has margin 0 and leaves for free)."""
     d = np.sort(np.asarray(d, dtype=np.float64))
     if not np.all(np.isfinite(d)):
         raise ValueError("a non-finite margin would be read as a sample infinitely deep inside A")
@@ -215,7 +222,7 @@ def outside_mass(theta, B):
 
 
 def budget(d, coverage):
-    """B_max(q): the largest budget under which Theorem 2 still gives Q(A_c) >= q (0 if not even B = 0 does)."""
+    """B_max(q): the largest budget under which Theorem 2 still gives Q(A_τ) >= q (0 if not even B = 0 does)."""
     theta = transport_curve(d)
     M = len(theta) - 1
     b = np.sqrt(np.interp((1.0 - np.asarray(coverage, dtype=np.float64)) * M, np.arange(M + 1), theta))

@@ -2,7 +2,7 @@
 
     python -m vla_flow_robustness.scripts.make_tables --data data/figures/<model>/<frame> --out tables/<model>/<frame>
 
-Theorem 2 turns any upper bound on W2(P, Q) into a lower bound on Q(A_c). The bound it returns is only as good as
+Theorem 2 turns any upper bound on W2(P, Q) into a lower bound on Q(A_τ). The bound it returns is only as good as
 the budget it is handed, and this frame offers three, which say quite different things:
 
     B            Theorem 1's a priori bound. The only one that needs no perturbed model evaluation, and the only
@@ -27,9 +27,9 @@ from pathlib import Path
 import numpy as np
 
 HEADER = (r"\begin{tabular}{rrrr rrrr}" "\n" r"\toprule" "\n"
-          r"& \multicolumn{3}{c}{$W_2$ budget} & & \multicolumn{3}{c}{Theorem 2 lower bound on $Q(A_c)$} \\" "\n"
+          r"& \multicolumn{3}{c}{$W_2$ budget} & & \multicolumn{3}{c}{Theorem 2 lower bound on $Q(A_\tau)$} \\" "\n"
           r"\cmidrule(lr){2-4}\cmidrule(lr){6-8}" "\n"
-          r"$\|\Delta o\|_2$ & $B$ & paired RMS & $\hat W_2$ & $\hat Q(A_c)$ "
+          r"$\|\Delta o\|_2$ & $B$ & paired RMS & $\hat W_2$ & $\hat Q(A_\tau)$ "
           r"& at $B$ & at paired RMS & at $\hat W_2$ \\" "\n" r"\midrule")
 FOOTER = r"\bottomrule" "\n" r"\end{tabular}"
 
@@ -57,7 +57,7 @@ def table(rows, coverage, p_a):
             fmt(100 * r["bound_at_paired_rms"], "{:.1f}"), fmt(100 * r["bound_at_w2"], "{:.1f}"),
         ]) + r" \\")
     return "\n".join([HEADER, *body, FOOTER,
-                      f"% clean P(A_c) = {100 * p_a:.1f}%, coverage {coverage}; masses in percent"])
+                      f"% clean P(A_τ) = {100 * p_a:.1f}%, coverage {coverage}; masses in percent"])
 
 
 def main():

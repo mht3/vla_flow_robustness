@@ -1,12 +1,12 @@
-"""Q(A_c), the share of perturbed executed chunks inside a clean action region, against the size of the perturbation.
+"""Q(A_τ), the share of perturbed executed chunks inside a clean action region, against the size of the perturbation.
 
-The region is a sublevel set A_c = {a : f(a) <= c} with f = -log p for a kernel density estimate on the leading
+The region is a sublevel set A_τ = {a : f(a) <= c} with f = -log p for a kernel density estimate on the leading
 collect_figure_data.REGION_PCS principal components of the clean executed chunk (collect_figure_data.REGION_PCS, REGION_DENSITY: level sets of
 the data itself; in the chunk's 70 dimensions the near-deterministic coordinates make the Euclidean margin ~0.01 and
 Theorem 2 empty at every measured W2, see collect_figure_data.regions_from), fitted to the clean calibration draws
-(Section 3.4); one figure per clean coverage (0.7, 0.8, 0.95 by default: the sets nest as the coverage grows). Four series per panel: the Monte Carlo estimate of Q(A_c), Theorem 2 (eq. 60) at the W2 bound B, which needs
+(Section 3.4); one figure per clean coverage (0.7, 0.8, 0.95 by default: the sets nest as the coverage grows). Four series per panel: the Monte Carlo estimate of Q(A_τ), Theorem 2 (eq. 60) at the W2 bound B, which needs
 only the clean samples' margins and B, the same map at our bound with the true Delta c (no error in the context
-estimate, so no backbone-curvature term), and the clean mass P-hat(A_c). The gap between the two maps is what
+estimate, so no backbone-curvature term), and the clean mass P-hat(A_τ). The gap between the two maps is what
 estimating Delta c by J_VLM Delta o costs in certified mass. While the slacks of B are zero, B is a first-order
 prediction and the curve is that prediction carried through the theorem, which style.region_label says on the
 figure. The band is the map at the ends of B's bootstrap interval; the Clopper-Pearson bound of the estimate stays
@@ -99,7 +99,7 @@ def family_axes(families, natural):
         ax.grid(alpha=0.6, color=GRID, lw=0.5)
         ax.tick_params(length=2, width=0.5, pad=1.5, labelsize=6.3)
     for row in axs:
-        row[0].set_ylabel(r"$\hat Q(A_c)$, % of chunks in $A_c$", fontsize=7)
+        row[0].set_ylabel(r"$\hat Q(A_\tau)$, % of chunks in $A_\tau$", fontsize=7)
     return fig, list(axs.flat[: len(families)])
 
 
@@ -115,7 +115,7 @@ def plot(mass, conditions, out, coverage="0.95", natural=False, name=None, famil
     bound_color = ORANGE                       # colour follows the series, the same in every coverage figure
     bound_style = BOUND_STYLE
     drew_bound, drew_known = [], []            # only a series that was DRAWN may appear in the legend
-    fig.suptitle(fr"clean region $A_c$ at coverage {float(coverage):g}", fontsize=7, y=0.995, color=INK)
+    fig.suptitle(fr"clean region $A_\tau$ at coverage {float(coverage):g}", fontsize=7, y=0.995, color=INK)
     for ax, f in zip(axs, families, strict=True):
         rs = sorted((r for r in region["rows"] if r["family"] == f and (natural or shown(conditions[r["id"]]))),
                     key=level)
@@ -152,7 +152,7 @@ def plot(mass, conditions, out, coverage="0.95", natural=False, name=None, famil
             du_axis(ax, min(levels), max(levels) * 1.8)
     drawn = [conditions[r["id"]] for r in region["rows"] if r["family"] in families]
     handles = [Line2D([], [], marker="o", ms=2.4, **Q_STYLE)]
-    labels = [fr"Monte Carlo $\hat Q(A_c)$ ({mass['n']} draws)"]
+    labels = [fr"Monte Carlo $\hat Q(A_\tau)$ ({mass['n']} draws)"]
     # The appendix families carry no curvature constant, so Theorem 2 at B has nothing to draw there. It was
     # still listed in the legend, which advertised a curve that is not on the page.
     if drew_bound:
@@ -163,7 +163,7 @@ def plot(mass, conditions, out, coverage="0.95", natural=False, name=None, famil
         labels.append(r"Theorem 2 at the $W_2$ bound, measured $\Delta c$")
     handles.append(Line2D([], [], **P_A_STYLE))
     labels.append(
-        fr"clean $\hat P(A_c)={100 * region['P_A']:.0f}$% (level $c$ set for coverage {float(coverage):g})")
+        fr"clean $\hat P(A_\tau)={100 * region['P_A']:.0f}$% (level $c$ set for coverage {float(coverage):g})")
     fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.0), ncol=2, fontsize=6.0,
                columnspacing=1.3, handlelength=2.0, borderaxespad=0.1)
     save(fig, out, name or f"probability_mass_{float(coverage):g}", tight=False)
@@ -177,7 +177,7 @@ def plot_measured_budget(mass, conditions, out, coverage="0.95", natural=False, 
     instead, so the gap that remains is the theorem's own conservatism, and it is drawn at every size `shown()`
     admits rather than at the seven that carry a curvature constant.
 
-    The curve is a lower bound on Q(A_c) and sits below the Monte Carlo estimate at all 289 rows of every
+    The curve is a lower bound on Q(A_τ) and sits below the Monte Carlo estimate at all 289 rows of every
     coverage; that is an empirical regularity on 512 draws, not a guarantee, since both sides are estimates. The
     margin is as small as 1.4 points at the smallest perturbations, where it is inside the Clopper-Pearson band
     of Q-hat itself.
@@ -188,7 +188,7 @@ def plot_measured_budget(mass, conditions, out, coverage="0.95", natural=False, 
     if not families:
         return
     fig, axs = family_axes(families, natural)
-    fig.suptitle(fr"clean region $A_c$ at coverage {float(coverage):g}, Theorem 2 at a measured budget",
+    fig.suptitle(fr"clean region $A_\tau$ at coverage {float(coverage):g}, Theorem 2 at a measured budget",
                  fontsize=7, y=0.995, color=INK)
     for ax, f in zip(axs, families, strict=True):
         rs = sorted((r for r in region["rows"] if r["family"] == f and (natural or shown(conditions[r["id"]]))),
@@ -203,9 +203,9 @@ def plot_measured_budget(mass, conditions, out, coverage="0.95", natural=False, 
             du_axis(ax, min(levels), max(levels) * 1.8)
     handles = [Line2D([], [], marker="o", ms=2.4, **Q_STYLE), Line2D([], [], **W2_STYLE),
                Line2D([], [], **P_A_STYLE)]
-    labels = [fr"Monte Carlo $\hat Q(A_c)$ ({mass['n']} draws)",
+    labels = [fr"Monte Carlo $\hat Q(A_\tau)$ ({mass['n']} draws)",
               r"Theorem 2 at the measured $\hat W_2$",
-              fr"clean $\hat P(A_c)={100 * region['P_A']:.0f}$%"]
+              fr"clean $\hat P(A_\tau)={100 * region['P_A']:.0f}$%"]
     fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.035), ncol=3, fontsize=6.0,
                columnspacing=1.3, handlelength=2.0, borderaxespad=0.1)
     # What the budget is and what it is not. It is measured, so this figure is not a prospective certificate; it
