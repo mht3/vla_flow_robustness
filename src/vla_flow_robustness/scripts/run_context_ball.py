@@ -6,7 +6,7 @@
 
 curvature.ball_flow_curvature, sup over all unit joint directions (delta_k and Delta c) of ||grad^2 u[v, v]|| at the
 clean states, on the first --draws draws of run_context_bound's z_0 (seed 0) -- the same states as the predicted run
-and run_context_worst_delta -- so the two worst cases in context_bound_worst_case_direction_curvature rest on the
+and run_context_worst_delta -- so the two worst cases in context_bound_comparison rest on the
 same draws. (direction_gap/ball.npz is on run_flow_steps' seed-2 draws, at 5 outer iterations; by polarization the
 ball must dominate the state block ||H_zz||_op and ||H_zc[., Delta c-hat]||_op on the same states, which it failed to
 at two steps.) A power method from below: a lower estimate of the worst case. Writes ball.npz (M_ball [N, draws]).

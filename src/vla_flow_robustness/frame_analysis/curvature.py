@@ -517,7 +517,7 @@ def tube_response(policy, c, zk, k, d, w, s):
 
 
 def tube_flow_curvature(policy, c, ch, z, states, dc, a, h, s_grid=S_GRID, steps=2, moving_point=False, eps=0.05,
-                        refine_interior=False):
+                        refine_interior=False, starts=0, seed=0):
     """M-bar_k and the radii of the tube recursion, per flow step and draw.
 
     For each step k in order:
@@ -531,6 +531,9 @@ def tube_flow_curvature(policy, c, ch, z, states, dc, a, h, s_grid=S_GRID, steps
        s (d/dtau)(H^y(x_k + tau w) w)_z by a backward difference at s - eps (a second product); then e = r_k unit(that)
        -- the exact maximiser of the linearised objective over the ball -- and the exact ||F|| there. The first step
        also evaluates -e and continues from the better of the two.
+    3. with `starts` > 0, at each of those s, that many more chains of `steps` ascent steps, from the two radial points
+       delta-hat_k (1 +- r_k / ||delta-hat_k||) of the tube's boundary and then from random points of it (seeded by
+       `seed`): for a tube much wider than its centre, where one chain from the centre can miss the maximum.
 
     Every value kept is the exact ||F|| at an admissible (s, d), the moving point included; M-bar_k is the largest: a
     max over admissible points, a lower estimate of the tube's sup, and at r_k = 0 the predicted segment's value
@@ -540,13 +543,15 @@ def tube_flow_curvature(policy, c, ch, z, states, dc, a, h, s_grid=S_GRID, steps
     peak). `states` [N+1, draws, chunk, 32] is delta-hat (apriori.apriori_states, on the GPU); `a` [N, draws] is
     ||J^z_k||_op. Returns {"M_bar" [N, draws], "r" [N+1, draws], "M_pred" [N, draws] (the centre value, max over
     s_grid), "profile" [S, N, draws] (the best value at each s of s_grid), "gain" [N, draws] = M_bar / M_pred,
-    "winner" [N, draws] (0 the centre, 1 the first step, 2 its antipode, 3 a later step), "s_best" [N, draws]}."""
+    "winner" [N, draws] (0 the centre, 1 the first step, 2 its antipode, 3 a later step, 4 an extra start's chain),
+    "s_best" [N, draws]}."""
     B, b = c.batch, ch.batch
     assert z.shape[1] % B == 0 and B % b == 0, "draws must be a multiple of c's batch, and c's batch of ch's"
     w, wh = masked_context(c, dc), masked_context(ch, dc)
     a = torch.as_tensor(np.asarray(a), dtype=torch.float64)
     half = (s_grid[1] - s_grid[0]) / 2
     out = {key: [] for key in ("M_bar", "r", "M_pred", "profile", "winner", "s_best")}
+    gen = torch.Generator(device=z.device).manual_seed(seed)
 
     def direction(zk, k, d, y, s):
         """The ascent direction at (s, d) for the response direction y, [B, chunk, 32], in chunks of ch's batch."""
@@ -610,6 +615,20 @@ def tube_flow_curvature(policy, c, ch, z, states, dc, a, h, s_grid=S_GRID, steps
                                 up = v > val[s]
                                 val[s] = torch.where(up, v, val[s])
                                 code_of[s] = torch.where(up, code, code_of[s])
+                        for j in range(starts):          # more chains: the two radial boundary points, then random
+                            e = rr * unit(dk if j < 2 else torch.randn(dk.shape, generator=gen, device=dk.device,
+                                                                        dtype=dk.dtype)) * (-1.0 if j == 1 else 1.0)
+                            for i in range(steps + 1):
+                                if i:
+                                    g = direction(zk, k, dk + e, unit(F), s)
+                                    e = rr * unit(g)
+                                    del g
+                                with torch.no_grad():
+                                    F = tube_response(policy, c, zk, k, dk + e, w, s)
+                                    v = row_norm(F)
+                                    up = v > val[s]
+                                    val[s] = torch.where(up, v, val[s])
+                                    code_of[s] = torch.where(up, torch.full_like(code_of[s], 4), code_of[s])
                     del resp
                 ss = sorted(val)
                 allv = torch.stack([val[s] for s in ss])
@@ -631,6 +650,80 @@ def tube_flow_curvature(policy, c, ch, z, states, dc, a, h, s_grid=S_GRID, steps
     res["gain"] = res["M_bar"] / np.maximum(res["M_pred"], 1e-300)
     return res
 
+
+
+@torch.no_grad()
+def fixed_tube_curvature(policy, c, z, states, dc, a, h, s_grid=S_GRID, random_dirs=0, seed=0, realized=None):
+    """M-bar_k and the radii of the tube recursion by a FIXED GRID SEARCH, per flow step and draw: the exact
+    ||grad^2 u(x_k + s w)[w, w]||_F, w = (d, Delta c), at every s of `s_grid` and every d of one fixed candidate set,
+    and the largest. The same set, so the same cost, at every point:
+
+        the centre           d = delta-hat_k
+        the radial pair      d = delta-hat_k (1 +- r_k / ||delta-hat_k||)       (the tube's boundary along its centre)
+        `random_dirs` more   d = delta-hat_k + r_k u_j, u_j fixed unit directions of the flow state drawn once from
+                             `seed` (the same at every step, draw and point)
+    At k = 0, r_0 = 0 and every candidate is the centre, which alone is evaluated. Every value is at an admissible
+    point, so M-bar_k is a max over admissible points, a lower estimate of the sup. Steps run in order (r_k sets step
+    k's candidates): r_0 = 0, r_{k+1} = ||J^z_k|| r_k + (h/2) M-bar_k (eq. 40). Nothing here reads the perturbed flow,
+    except as a CHECK: with `realized` (the measured delta_k = z'_k - z_k, [N+1, draws, chunk, 32]) its value on the
+    same s grid is evaluated in the same calls and returned as "M_real", and it enters neither M-bar_k nor the radii
+    (so later candidates stay a priori).
+
+    `c` is the clean context at a batch of rows that is a multiple of the draws: candidates are evaluated
+    rows / draws at a time, stacked on the batch axis (one call costs the same at 8 rows as at 16). `z`, `states`
+    [N+1, draws, chunk, 32] are the clean trajectory and delta-hat on the GPU; `a` [N, draws] is ||J^z_k||_op.
+    Returns {"M_bar", "M_pred" (the centre's), "M_real" (with `realized`), "winner" (candidate index: 0 centre, 1 and
+    2 the radial pair, 3.. the random ones), "s_best" [N, draws],
+    "profile" [S, N, draws] (the best candidate at each s), "r" [N+1, draws], "gain" = M_bar / M_pred}."""
+    draws = z.shape[1]
+    rows = c.batch
+    assert rows % draws == 0, "the context's batch must be a multiple of the draws"
+    group = rows // draws
+    w = masked_context(c, dc)
+    a = torch.as_tensor(np.asarray(a), dtype=torch.float64).to(z.device)
+    gen = torch.Generator(device=z.device).manual_seed(seed)
+    fixed = [unit(torch.randn(z.shape[2:], generator=gen, device=z.device, dtype=z.dtype)[None])[0]
+             for _ in range(random_dirs)]                                   # [chunk, 32] each, unit Frobenius norm
+    r = torch.zeros(draws, dtype=torch.float64, device=z.device)
+    keys = ("M_bar", "M_pred", "winner", "s_best", "profile") + (("M_real",) if realized is not None else ())
+    store = {key: [] for key in keys}
+    radii = [r.clone()]
+    with sdpa_kernel(SDPBackend.MATH):
+        for k in range(policy.N):
+            zk, dk = z[k], states[k]
+            rr = r.float().view(-1, *[1] * (dk.dim() - 1))
+            cands = [dk]
+            if float(r.max()) > 0:
+                cands += [dk + rr * unit(dk), dk - rr * unit(dk)] + [dk + rr * u for u in fixed]
+            if realized is not None:
+                cands.append(realized[k])
+            vals = torch.zeros(len(cands), len(s_grid), draws, dtype=torch.float64, device=z.device)
+            for g0 in range(0, len(cands), group):
+                part = cands[g0:g0 + group]
+                pad = group - len(part)                                    # fill the rows with the centre
+                d_rows = torch.cat(part + [dk] * pad)
+                z_rows = zk.repeat(group, *[1] * (zk.dim() - 1))
+                for i, s in enumerate(s_grid):
+                    v = row_norm(tube_response(policy, c, z_rows, k, d_rows, w, s)).view(group, draws)
+                    vals[g0:g0 + len(part), i] = v[:len(part)]
+            n_prior = len(cands) - (1 if realized is not None else 0)       # the a-priori candidates
+            best_over_s = vals[:n_prior].max(1).values                      # [candidates, draws]
+            m_bar, winner = best_over_s.max(0)
+            store["M_bar"].append(m_bar)
+            store["M_pred"].append(best_over_s[0])
+            store["winner"].append(winner)
+            store["s_best"].append(torch.tensor(s_grid, device=z.device, dtype=torch.float64)[
+                vals[winner, :, torch.arange(draws, device=z.device)].argmax(1)])    # [draws, S] -> the best s
+            store["profile"].append(vals[:n_prior].max(0).values)          # [S, draws]
+            if realized is not None:
+                store["M_real"].append(vals[-1].max(0).values)
+            r = a[k] * r + h / 2 * m_bar                                    # eq. 40
+            radii.append(r.clone())
+            torch.cuda.empty_cache()
+    res = {key: torch.stack(v, 1 if key == "profile" else 0).cpu().numpy() for key, v in store.items()}
+    res["r"] = torch.stack(radii).cpu().numpy()
+    res["gain"] = res["M_bar"] / np.maximum(res["M_pred"], 1e-300)
+    return res
 
 # ---------------------------------------------------------------------------------------------------------------
 # The backbone remainder carried through the sampler WITH its direction (T2 of eq. 41 and the drive of eq. 40).

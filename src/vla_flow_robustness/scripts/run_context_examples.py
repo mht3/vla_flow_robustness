@@ -34,6 +34,9 @@ def main():
     ap.add_argument("--matched", type=Path, required=True, help="the run_context_shift folder")
     ap.add_argument("--fig", type=Path, required=True)
     ap.add_argument("--k", type=int, nargs="+", default=(27, 29), help="matched grid indices, one row each")
+    ap.add_argument("--pair", nargs="+", metavar="FAMILY K", default=None,
+                    help="instead: a family at grid indices K ... up close, clean against each perturbed input for "
+                         "both cameras (context_example_<family>_<||Delta c||_F>_....pdf)")
     ap.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
     args = ap.parse_args()
     run = json.loads((args.matched / "run.json").read_text())
@@ -50,17 +53,32 @@ def main():
     images, meta = {}, {}
     for name, slot in zip(CAMERA_NAMES, o.cameras, strict=True):
         images[f"clean__{name}"] = display_image(o.images[slot][0])
-    for k in args.k:
-        for f in FAMILIES:
-            cid = f"cs_{f}_{k:02d}"
-            o_prime = apply_image_direction(o, rays[f], plan[cid]["level"])
-            for name, slot in zip(CAMERA_NAMES, o.cameras, strict=True):
-                images[f"{cid}__{name}"] = display_image(o_prime.images[slot][0])
-            meta[cid] = {"family": f, "k": k, "level": plan[cid]["level"], "target_dc": plan[cid]["target_dc"],
-                         "dc_fro": measured[cid]["dc_fro"], "du_norm": image_change(o, o_prime),
-                         "du_norm_matched": measured[cid]["du_norm"]}
-            print(f"{cid:<22} ||Delta c||_F {meta[cid]['dc_fro']:8.4g}  ||Delta o|| {meta[cid]['du_norm']:8.4g} "
-                  f"(matched run {meta[cid]['du_norm_matched']:8.4g})", flush=True)
+    wanted = [(args.pair[0], int(k)) for k in args.pair[1:]] if args.pair else [(f, k) for k in args.k for f in FAMILIES]
+    for f, k in wanted:
+        cid = f"cs_{f}_{k:02d}"
+        o_prime = apply_image_direction(o, rays[f], plan[cid]["level"])
+        for name, slot in zip(CAMERA_NAMES, o.cameras, strict=True):
+            images[f"{cid}__{name}"] = display_image(o_prime.images[slot][0])
+        meta[cid] = {"family": f, "k": k, "level": plan[cid]["level"], "target_dc": plan[cid]["target_dc"],
+                     "dc_fro": measured[cid]["dc_fro"], "du_norm": image_change(o, o_prime),
+                     "du_norm_matched": measured[cid]["du_norm"]}
+        print(f"{cid:<22} ||Delta c||_F {meta[cid]['dc_fro']:8.4g}  ||Delta o|| {meta[cid]['du_norm']:8.4g} "
+              f"(matched run {meta[cid]['du_norm_matched']:8.4g})", flush=True)
+    if args.pair:
+        cids = [f"cs_{f}_{k:02d}" for f, k in wanted]
+        # each point's measured W2 (run_context_shift, 512 draws) and Theorem 1's bound B = T1 + T3 (the tube)
+        from .make_context_bound import TUBE_RUN, rows_of, use_predicted_curvature
+        folder = args.matched.parent
+        bounds = {r["id"]: r for r in use_predicted_curvature(rows_of(folder)[0], folder, TUBE_RUN)}
+        for c in cids:
+            r = bounds.get(c)
+            meta[c]["w2"] = measured[c]["w2"]
+            meta[c]["bound"] = None if r is None else float("inf") if r.get("diverged_known") else r.get("B_known")
+            print(f"{c:<22} measured W2 {meta[c]['w2']:.4g}  Theorem 1 {meta[c]['bound']}", flush=True)
+        args.fig.mkdir(parents=True, exist_ok=True)
+        levels = "_".join(f"{meta[c]['dc_fro']:.0f}" for c in cids)
+        perturbation_grid.plot_pair(images, meta, cids, args.fig, f"context_example_{args.pair[0]}_{levels}")
+        return
     np.savez_compressed(args.matched / "context_examples.npz", **images)
     (args.matched / "context_examples.json").write_text(json.dumps(meta, indent=1))
     args.fig.mkdir(parents=True, exist_ok=True)

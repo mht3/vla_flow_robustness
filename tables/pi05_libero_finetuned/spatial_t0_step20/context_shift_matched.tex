@@ -1,22 +1,69 @@
-\begin{tabular}{l rrr rrr}
-\toprule
- & \multicolumn{3}{c}{per unit $\|\Delta c\|_F$, plateau $0.3$--$100$} & \multicolumn{3}{c}{$W_2$ ($\times10^{-3}$) at $\|\Delta c\|_F \approx$} \\
-\cmidrule(lr){2-4}\cmidrule(lr){5-7}
-family & $W_2$ ($\times10^{-4}$) & $\|\Delta o\|_2$ & $\|\Delta c\|_{\mathrm{op}}$ & 1.09 & 11.8 & 91.3 \\
-\midrule
-zoom & 6.13 & 0.0310 & 0.619 & 0.661 & 7.27 & 61.5 \\
-contrast & 4.89 & 0.106 & 0.680 & 0.530 & 5.77 & 46.1 \\
-brightness & 3.23 & 0.239 & 0.718 & 0.349 & 3.81 & 29.9 \\
-saturation & 2.97 & 0.0415 & 0.860 & 0.315 & 3.54 & 32.9 \\
-Gaussian blur & 2.69 & 0.0209 & 0.606 & 0.291 & 3.19 & 27.7 \\
-pixel noise & 2.33 & 0.0248 & 0.606 & 0.249 & 2.75 & 21.5 \\
-\midrule
-max / min & 2.63$\times$ & 11.5$\times$ & 1.42$\times$ & 2.65$\times$ & 2.65$\times$ & 2.86$\times$ \\
-\midrule
-\multicolumn{7}{l}{\emph{synthetic context directions (no image)}} \\
-random direction 1 & 6.08 & -- & 0.0175 & 0.661 & 7.19 & 56.1 \\
-random direction 2 & 2.05 & -- & 0.0176 & 0.223 & 2.43 & 18.8 \\
-random direction 3 & 5.45 & -- & 0.0176 & 0.593 & 6.43 & 48.8 \\
-worst direction & 5820† & -- & 0.693 & 635 & 2620 & 7420 \\
-\bottomrule
+\begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    Perturbation
+    & $\|\Delta c\|_F$
+    & $\|\Delta o\|_2$
+    & $\|\Delta c\|_{\mathrm{op}}$
+    & \shortstack{Empirical $W_2$\\ / paired RMS} \\
+    \midrule
+
+    \multicolumn{5}{@{}l}{\textbf{Matched context magnitude $\approx 1.09$}} \\
+    \addlinespace[3pt]
+    Zoom               & 1.09 & 0.0337 & 0.673  & 0.000661 \\
+    Contrast           & 1.09 & 0.116  & 0.741  & 0.000530 \\
+    Brightness         & 1.09 & 0.262  & 0.781  & 0.000349 \\
+    Saturation         & 1.09 & 0.0447 & 0.937  & 0.000315 \\
+    Gaussian blur      & 1.09 & 0.0226 & 0.662  & 0.000291 \\
+    Pixel noise        & 1.09 & 0.0267 & 0.662  & 0.000249 \\
+    \addlinespace[4pt]
+    Random context 1   & 1.09 & --     & 0.0190 & 0.000661 \\
+    Random context 2   & 1.09 & --     & 0.0191 & 0.000223 \\
+    Random context 3   & 1.09 & --     & 0.0191 & 0.000593 \\
+    Optimized context  & 1.09 & --     & 0.753  & 0.635    \\
+    \midrule
+
+    \multicolumn{5}{@{}l}{\textbf{Matched context magnitude $\approx 11.8$}} \\
+    \addlinespace[3pt]
+    Zoom               & 11.8 & 0.367 & 7.31  & 0.00727 \\
+    Contrast           & 11.8 & 1.25  & 8.03  & 0.00577 \\
+    Brightness         & 11.8 & 2.81  & 8.48  & 0.00381 \\
+    Saturation         & 11.8 & 0.496 & 10.1  & 0.00354 \\
+    Gaussian blur      & 11.8 & 0.249 & 7.11  & 0.00319 \\
+    Pixel noise        & 11.8 & 0.293 & 7.11  & 0.00275 \\
+    \addlinespace[4pt]
+    Random context 1   & 11.8 & --    & 0.206 & 0.00719 \\
+    Random context 2   & 11.8 & --    & 0.208 & 0.00243 \\
+    Random context 3   & 11.8 & --    & 0.207 & 0.00643 \\
+    Optimized context  & 11.8 & --    & 8.19  & 2.62    \\
+    \midrule
+
+    \multicolumn{5}{@{}l}{\textbf{Matched context magnitude $\approx 91.3$}} \\
+    \addlinespace[3pt]
+    Zoom               & 91.3 & 2.85 & 55.5 & 0.0615 \\
+    Contrast           & 91.3 & 9.70 & 62.1 & 0.0461 \\
+    Brightness         & 91.4 & 20.3 & 65.1 & 0.0299 \\
+    Saturation         & 91.3 & 4.63 & 73.3 & 0.0329 \\
+    Gaussian blur      & 91.2 & 2.11 & 49.8 & 0.0277 \\
+    Pixel noise        & 91.3 & 2.40 & 50.9 & 0.0215 \\
+    \addlinespace[4pt]
+    Random context 1   & 91.3 & --   & 1.59 & 0.0561 \\
+    Random context 2   & 91.3 & --   & 1.60 & 0.0188 \\
+    Random context 3   & 91.3 & --   & 1.60 & 0.0488 \\
+    Optimized context  & 91.3 & --   & 63.3 & 7.42   \\
+    \midrule
+
+    \multicolumn{5}{@{}l}{\textbf{Matched context magnitude $\approx 992$}} \\
+    \addlinespace[3pt]
+    Zoom               &  992 & 28.5       & 602  & 1.08  \\
+    Contrast           &  997 & $89.0^{*}$ & 659  & 0.437 \\
+    Brightness         & 1010 & $241^{*}$  & 698  & 0.498 \\
+    Saturation         &  995 & 101        & 697  & 0.532 \\
+    Gaussian blur      &  992 & 20.4       & 550  & 0.495 \\
+    Pixel noise        & 1000 & 20.1       & 651  & 0.573 \\
+    \addlinespace[4pt]
+    Random context 1   &  992 & --         & 17.3 & 0.652 \\
+    Random context 2   &  992 & --         & 17.4 & 0.216 \\
+    Random context 3   &  992 & --         & 17.4 & 0.416 \\
+    Optimized context  &  992 & --         & 688  & 11.1  \\
+    \bottomrule
 \end{tabular}

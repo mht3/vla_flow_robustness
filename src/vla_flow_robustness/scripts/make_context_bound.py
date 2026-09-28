@@ -21,7 +21,7 @@ state through the flow. --curvature realized reads run_context_bound's actual-di
 posteriori, the best case). The outputs that depend on the constant go to <--fig>/<CURVATURE_DIRS[curvature]> and
 <--table>/<...> under the same names; the per-step figures, which draw every estimate, stay in --fig.
 
-context_bound_worst_case_direction_curvature.pdf compares the curvature estimates, and the per-step figures
+context_bound_comparison.pdf compares the curvature estimates, and the per-step figures
 context_bound_flow_steps_<level>.pdf draw ||delta-hat_k|| + r_k >= ||delta_k|| under each. Every estimate goes through
 the SAME recursion, Theorem 1's (tube_slack): the linear part delta-hat_k exact, only the error radius through
 ||J^z_k||_op,
@@ -52,7 +52,7 @@ import numpy as np
 
 from ..plotting import context_bound
 from ..robustness_bound.transport import paired_rms
-from .make_context_shift import sig3
+from .make_context_shift import PLOT_LEVELS, plotted, sig3
 
 # spatial_t0_step20's grid points near 1, 10, 100 and 1000 (the context_shift_points table's x values)
 LEVELS = (1.0866655248350665, 11.808419628650704, 91.25863501250369, 991.6761)
@@ -62,7 +62,8 @@ def frame_targets(folder):
     """A frame's matched ||Delta c||_F grid, run_context_shift's targets: log-spaced from --dc-min to the largest
     value every family reaches, so it differs between frames."""
     shift = folder / "context_shift_levels" if (folder / "context_shift_levels").exists() else folder / "context_shift"
-    return json.loads((shift / "targets.json").read_text())["targets"]
+    targets = json.loads((shift / "targets.json").read_text())["targets"]
+    return [targets[k] for k in sorted(PLOT_LEVELS) if k < len(targets)]      # the levels the figures draw
 
 
 def snap(levels, targets):
@@ -98,7 +99,8 @@ def use_predicted_curvature(rows, folder, run=PREDICTED_RUN):
     return rows
 
 
-def rows_of(folder):
+def rows_of(folder, every=False):
+    """(rows, unpaired): the measured and the bound of each condition on PLOT_LEVELS (`every`: on all the levels)."""
     shift = folder / "context_shift_levels" if (folder / "context_shift_levels").exists() else folder / "context_shift"
     bound = folder / "context_bound_levels" if (folder / "context_bound_levels").exists() else folder / "context_bound"
     measured = {json.loads(line)["id"]: json.loads(line) for line in
@@ -106,8 +108,8 @@ def rows_of(folder):
     n = int(json.loads((bound / "run.json").read_text())["t1_draws"])
     clean = np.load(shift / "clouds" / "clean.npz")["a"][:n]
     out = []
-    for line in (bound / "conditions.jsonl").read_text().splitlines():
-        b = json.loads(line)
+    bounds = [json.loads(line) for line in (bound / "conditions.jsonl").read_text().splitlines()]
+    for b in bounds if every else plotted(bounds):
         m = measured[b["id"]]
         # T1 is estimated on the first n draws, so its ratio is to the paired RMS on those same draws
         rms_n = paired_rms(clean, np.load(shift / "clouds" / f"{b['id']}.npz")["a"][:n])
@@ -228,7 +230,7 @@ def clean_side(folder, cid, predicted_run=PREDICTED_RUN, draws=None):
 
 
 def curvature_estimates(folder, cid, ball, predicted_run=PREDICTED_RUN, worst_run=WORST_DELTA_RUN,
-                        tube_run=TUBE_RUN):
+                        tube_run=TUBE_RUN, actual_run="context_bound"):
     """Theorem 1 for one condition under each curvature estimate, all in tube_slack's recursion on the tube run's
     draws, so they compare draw by draw:
 
@@ -251,9 +253,12 @@ def curvature_estimates(folder, cid, ball, predicted_run=PREDICTED_RUN, worst_ru
     out["tube"] = tube_slack(a, tau, first, h, lambda k, R: tube["M_bar"][k])[:2]
     if not np.allclose(out["tube"][1], tube["r"], rtol=1e-9, atol=0, equal_nan=True):
         raise SystemExit(f"{cid}: the tube run's radii do not follow tube_slack's recursion")
-    real = np.load(folder / "context_bound" / f"{cid}.npz")
+    real = np.load(folder / actual_run / f"{cid}.npz")          # the actual-direction constant's run
     out["realized"] = None
-    if "M_known" in real:                                  # not on a frame run with --no-curvature
+    if "M_real" in tube:            # the fixed-grid run's own check: the measured delta_k on its draws and s grid
+        m_act = tube["M_real"].astype(np.float64)
+        out["realized"] = tube_slack(a, tau, first, h, lambda k, R: m_act[k])[:2]
+    elif "M_known" in real:                                # not on a frame run with --no-curvature
         m_act = real["M_known"].astype(np.float64)[:, :n] * (real["delta_norm"][:-1, :n] ** 2 + rho**2)
         out["realized"] = tube_slack(a, tau, first, h, lambda k, R: m_act[k])[:2]
     wd, c_path = folder / worst_run / f"{cid}.npz", folder / worst_run / "C.npz"
@@ -269,7 +274,8 @@ def curvature_estimates(folder, cid, ball, predicted_run=PREDICTED_RUN, worst_ru
     return out
 
 
-def use_estimates(rows, folder, ball, predicted_run=PREDICTED_RUN, worst_run=WORST_DELTA_RUN, tube_run=TUBE_RUN):
+def use_estimates(rows, folder, ball, predicted_run=PREDICTED_RUN, worst_run=WORST_DELTA_RUN, tube_run=TUBE_RUN,
+                  actual_run="context_bound"):
     """Rows with B_realized, B_worst_delta (and T3_worst_delta, block_shares) and B_worst, each with its diverged_
     flag: T1 + curvature_estimates' T3 (None where not computed)."""
     if (folder / worst_run / "run.json").exists():
@@ -277,7 +283,7 @@ def use_estimates(rows, folder, ball, predicted_run=PREDICTED_RUN, worst_run=WOR
         if made_with != (folder / predicted_run).resolve():
             raise SystemExit(f"{folder / worst_run} was run against {made_with}, not {(folder / predicted_run).resolve()}")
     for row in rows:
-        est = curvature_estimates(folder, row["id"], ball, predicted_run, worst_run, tube_run)
+        est = curvature_estimates(folder, row["id"], ball, predicted_run, worst_run, tube_run, actual_run)
         for key, name in (("realized", "realized"), ("worst_delta", "worst_delta"), ("worst_direction", "worst")):
             t3 = None if est is None or est[key] is None else est[key][0]
             b = None if t3 is None else row["T1_known"] + t3
@@ -331,7 +337,8 @@ def write_block_table(rows, out, levels=CHECK_LEVELS):
 FLOW_LEVELS = (11.808419628650704, 91.25863501250369, 253.69676826889005)     # the per-step figures' ||Delta c||_F
 
 
-def flow_step_curves(folder, cid, ball, predicted_run=PREDICTED_RUN, worst_run=WORST_DELTA_RUN, tube_run=TUBE_RUN):
+def flow_step_curves(folder, cid, ball, predicted_run=PREDICTED_RUN, worst_run=WORST_DELTA_RUN, tube_run=TUBE_RUN,
+                     actual_run="context_bound"):
     """Per flow step k = 0..N, the RMS over draws of the measured full-state ||delta_k|| (run_context_bound, 16 draws)
     and of Theorem 1's per-step bound ||delta-hat_k|| + r_k >= ||delta_k|| under each curvature estimate of
     curvature_estimates (on the tube run's draws): {"measured", "tube", "realized", "worst_delta", "worst_direction"}
@@ -341,10 +348,74 @@ def flow_step_curves(folder, cid, ball, predicted_run=PREDICTED_RUN, worst_run=W
             return np.sqrt(np.mean(np.asarray(x, dtype=np.float64) ** 2, axis=1))
 
     out = {"measured": rms(np.load(folder / "context_bound" / f"{cid}.npz")["delta_norm"])}
-    est = curvature_estimates(folder, cid, ball, predicted_run, worst_run, tube_run)
+    est = curvature_estimates(folder, cid, ball, predicted_run, worst_run, tube_run, actual_run)
     for key in ("tube", "realized", "worst_delta", "worst_direction"):
         out[key] = None if est is None or est[key] is None else rms(est["first"] + est[key][1])
     return out
+
+
+POINT_COLUMNS = (         # (row key, diverged key, markdown label, TeX label) of context_bound_points, in order
+    ("w2", None, "measured W2", r"Meas.~$W_2$"),
+    ("T1_known", None, "T1", r"$T_1$"),
+    ("B_known", "diverged_known", "Theorem 1 (Tube Estimate)", r"Thm.~1 (tube)"),
+    ("B_realized", "diverged_realized", "actual direction (oracle)", r"Actual dir."),
+    ("B_worst_delta", "diverged_worst_delta", "unrestricted state direction", r"Unrestr.~state"),
+    ("B_worst", "diverged_worst", "unrestricted joint direction", r"Unrestr.~joint"),
+)
+
+
+def write_points_table(rows, out, families=None):
+    """context_bound_points.{md,tex,csv}: every point of the context_bound figures, a block per family in panel
+    order and a row per matched ||Delta c||_F: the measured W2, T1 and Theorem 1's B under each curvature estimate the
+    frame has (a column no row has is left out), in action units. The TeX is a longtable (it runs over pages; it
+    needs \\usepackage{longtable}) laid out as context_shift_matched."""
+    from ..plotting.style import MAIN_SCALE, PANEL_TITLE
+    families = families or MAIN_SCALE
+    cols = [c for c in POINT_COLUMNS if any(r.get(c[0]) is not None or (c[1] and r.get(c[1])) for r in rows)]
+
+    def fmt(r, key, dead, tex):
+        if dead and r.get(dead):
+            return "--"                                        # diverged
+        v = r.get(key)
+        if v is None:
+            return ""                                          # not computed
+        if abs(v) < 1e4:
+            return sig3(v)
+        e = int(np.floor(np.log10(abs(v))))
+        return rf"${v / 10**e:.2f}\times10^{{{e}}}$" if tex else f"{v:.2e}"
+
+    n = 1 + len(cols)
+    md = ["| family | ‖Δc‖_F | " + " | ".join(c[2] for c in cols) + " |", "|---" * (n + 1) + "|"]
+    head = [r"    $\|\Delta c\|_F$"] + [f"    & {c[3]}" for c in cols]
+    head[-1] += r" \\"
+    tex = [r"\begin{longtable}{@{}" + "r" * n + "@{}}", r"    \toprule"] + head + [r"    \midrule", r"    \endhead",
+                                                                               r"    \bottomrule", r"    \endfoot", ""]
+    csv = ["family,dc_fro," + ",".join(c[0] for c in cols)]
+    shown = [f for f in families if any(r["family"] == f for r in rows)]
+    for i, f in enumerate(shown):
+        rs = sorted((r for r in rows if r["family"] == f), key=lambda r: r["dc_fro"])
+        cells = [[sig3(r["dc_fro"])] + [fmt(r, c[0], c[1], True) for c in cols] for r in rs]
+        width = [max(len(row[j]) for row in cells) for j in range(n)]
+        name = PANEL_TITLE[f][:1].upper() + PANEL_TITLE[f][1:]
+        tex += [rf"    \multicolumn{{{n}}}{{@{{}}l}}{{\textbf{{{name}}}}} \\", r"    \addlinespace[3pt]"]
+        tex += ["    " + " & ".join(row[j].rjust(width[j]) if j == 0 else row[j].ljust(width[j]) for j in range(n))
+                + r" \\" for row in cells]
+        if i < len(shown) - 1:
+            tex += [r"    \midrule", ""]
+        md += [f"| **{name}** |" + " |" * n]
+        md += ["| | " + sig3(r["dc_fro"]) + " | " + " | ".join(fmt(r, c[0], c[1], False) for c in cols) + " |"
+               for r in rs]
+        csv += [f"{f.removeprefix('ray_')},{r['dc_fro']:.6g}," + ",".join(
+            "inf" if c[1] and r.get(c[1]) else "" if r.get(c[0]) is None else f"{r[c[0]]:.6g}" for c in cols)
+            for r in rs]
+    tex += [r"\end{longtable}"]
+    note = ("Every point of the context_bound figures, in action units: the measured W2(P, Q) (the shared-noise "
+            "paired RMS equals it here), Theorem 1's linear term T1 and its bound B = T1 + T3 under each curvature "
+            "estimate, all in the same recursion. -- marks a recursion that diverged.")
+    md += ["", note]
+    (out / "context_bound_points.md").write_text("\n".join(md) + "\n")
+    (out / "context_bound_points.tex").write_text("\n".join(tex + ["% " + note]) + "\n")
+    (out / "context_bound_points.csv").write_text("\n".join(csv) + "\n")
 
 
 def stat(at, fn):
@@ -418,6 +489,8 @@ def main():
                          "posteriori, the best case), or the sup over the tube around the prediction "
                          "(run_context_tube, draft 21's Theorem 1)")
     ap.add_argument("--tube-run", default=TUBE_RUN, help="the run_context_tube folder of the frame")
+    ap.add_argument("--actual-run", default="context_bound",
+                    help="the run_context_bound folder whose actual-direction constant the comparison draws")
     ap.add_argument("--predicted-run", default=PREDICTED_RUN, help="the run_context_curvature folder of the frame")
     ap.add_argument("--worst-delta-run", default=WORST_DELTA_RUN, help="the run_context_worst_delta folder")
     args = ap.parse_args()
@@ -440,14 +513,16 @@ def main():
                                  folder / "context_ball" / "ball.npz")
         if args.curvature == "tube":     # every curvature estimate the frame has, each in Theorem 1's recursion
             rows = use_estimates(frames[args.figure_frame], folder, ball, args.predicted_run, args.worst_delta_run,
-                                 args.tube_run)
+                                 args.tube_run, args.actual_run)
+            write_points_table(rows, table)
             targets = frame_targets(folder)
             for lv in snap(FLOW_LEVELS, targets):                              # the per-step figures: top level
                 curves = {}
                 for r in rows:
                     if abs(np.log(r["dc_fro"] / lv)) < 0.05:
                         curves[r["family"]] = flow_step_curves(folder, r["id"], ball, args.predicted_run,
-                                                               args.worst_delta_run, tube_run=args.tube_run)
+                                                               args.worst_delta_run, tube_run=args.tube_run,
+                                                               actual_run=args.actual_run)
                 context_bound.plot_flow_steps(curves, args.fig, f"context_bound_flow_steps_{lv:.0f}")
         if args.curvature == "tube" and ball.exists():   # the comparison of curvature estimates: the tube's folder
             c_path = folder / args.worst_delta_run / "C.npz"
@@ -457,7 +532,7 @@ def main():
                     print(f"note: ||H_zz||_op above the ball at {int(np.sum(C > m_ball))} step-draws (the ball's power "
                           "method is under-converged there); the worst-case constant takes the max of the two")
             print("\n".join(write_block_table(rows, table, snap(CHECK_LEVELS, targets))))
-            context_bound.plot(rows, unpaired[args.figure_frame], fig, name="context_bound_worst_case_direction_curvature",
+            context_bound.plot(rows, unpaired[args.figure_frame], fig, name="context_bound_comparison",
                                worst=True)
     print("\n".join(write_ratio_table(ratio_table(frames, levels), table)))
 

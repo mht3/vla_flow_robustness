@@ -36,7 +36,7 @@ import torch
 from ..frame_analysis.apriori import apriori_states
 from ..frame_analysis.clouds import frame_context
 from ..frame_analysis.context import context_change, layers
-from ..frame_analysis.curvature import S_GRID, masked_context, row_norm, tube_flow_curvature
+from ..frame_analysis.curvature import S_GRID, fixed_tube_curvature, masked_context, row_norm, tube_flow_curvature
 from ..frame_analysis.frame import FrameScene, StudyFrame
 from ..frame_analysis.observe import frame_rays
 from ..models import exact_numerics, load_policy
@@ -58,6 +58,18 @@ def main():
     ap.add_argument("--steps", type=int, default=2, help="projected ascent steps per flow step and s")
     ap.add_argument("--moving-point", action="store_true",
                     help="add the evaluation point's motion to the ascent direction (one more product per step)")
+    ap.add_argument("--s-points", type=int, default=len(S_GRID), help="points of the s grid on [0, 1]")
+    ap.add_argument("--refine-interior", action="store_true", help="also search around interior peaks of the s grid")
+    ap.add_argument("--starts", type=int, default=0,
+                    help="extra ascent chains per s: the two radial boundary points, then random boundary points")
+    ap.add_argument("--fixed", action="store_true",
+                    help="the FIXED GRID search (curvature.fixed_tube_curvature): the centre, the radial pair and "
+                         "--random-dirs fixed boundary directions at every s, the max; --batch is then the rows of an "
+                         "evaluation, a multiple of --draws")
+    ap.add_argument("--random-dirs", type=int, default=0, help="with --fixed: fixed random boundary directions")
+    ap.add_argument("--check-realized", action="store_true",
+                    help="DIAGNOSTIC: run the perturbed flow on the same draws and record ||delta_k - delta-hat_k|| "
+                         "against r_k (err_norm, inside); no bound reads it")
     ap.add_argument("--first", type=int, nargs="*", default=(), help="grid indices k to run first")
     ap.add_argument("--only", nargs="*", default=None, help="run only these condition ids (a timing probe)")
     args = ap.parse_args()
@@ -72,16 +84,26 @@ def main():
     plan.sort(key=lambda p: p["k"] not in args.first)
     bounds = {json.loads(line)["id"]: json.loads(line)
               for line in (args.bound / "conditions.jsonl").read_text().splitlines()}
+    s_grid = S_GRID if args.s_points == len(S_GRID) else tuple(float(v) for v in np.linspace(0, 1, args.s_points))
+    if args.predicted is not None and s_grid != S_GRID:
+        raise SystemExit("the centre gate against --predicted needs its s grid: drop --predicted or --s-points")
     norm_dir = args.predicted if args.predicted is not None else args.bound
     norms = {k: v.astype(np.float64)[..., : args.draws] for k, v in np.load(norm_dir / "norms.npz").items()}
-    if norms["a"].shape[-1] < args.draws or args.draws % args.batch or args.batch % args.hvp_batch:
+    if args.fixed and (norms["a"].shape[-1] < args.draws or args.batch % args.draws):
+        raise SystemExit("--fixed: --draws must be at most the norms' draws and --batch a multiple of --draws")
+    if not args.fixed and (norms["a"].shape[-1] < args.draws or args.draws % args.batch or args.batch % args.hvp_batch):
         raise SystemExit("--draws must be at most the predicted run's norm draws and a multiple of --batch, and "
                          "--batch a multiple of --hvp-batch")
 
     exact_numerics()
     start_run(args.out, bound=str(args.bound.resolve()),
               predicted=None if args.predicted is None else str(args.predicted.resolve()), draws=args.draws,
-              batch=args.batch, hvp_batch=args.hvp_batch, steps=args.steps, moving_point=args.moving_point, s_grid=list(S_GRID), checkpoint=run["checkpoint"], frame=run["frame"])
+              batch=args.batch, hvp_batch=args.hvp_batch, steps=args.steps, moving_point=args.moving_point,
+              s_grid=list(s_grid), checkpoint=run["checkpoint"], frame=run["frame"],
+              **{k: v for k, v in (("refine_interior", args.refine_interior), ("starts", args.starts),
+                                   ("check_realized", args.check_realized), ("fixed", args.fixed),
+                                   ("random_dirs", args.random_dirs)) if v})   # recorded only when set, so a
+    # default run matches the run.json of runs made before these options existed and resumes
     policy = load_policy(run["checkpoint"])
     scene = FrameScene(StudyFrame.load(run["frame"]))
     clean = scene.render()
@@ -93,7 +115,8 @@ def main():
     z = sample_chunks(policy, frame_context(policy, o, zbatch), policy.noise(matched_draws, 0)[:zbatch],
                       zbatch)[:, : args.draws]                                    # the other runs' first draws
     cb = frame_context(policy, o, args.batch)
-    ch = frame_context(policy, o, args.hvp_batch)
+    cz = frame_context(policy, o, args.draws) if args.fixed else cb      # delta-hat at the draws (--fixed: rows > draws)
+    ch = None if args.fixed else frame_context(policy, o, args.hvp_batch)     # the ascent's products only
     cm = frame_context(policy, o, matched_batch)                                  # Delta c on the matched path
     kv_m = layers(cm)
 
@@ -121,15 +144,28 @@ def main():
         if abs(dc_fro / ref["dc_fro"] - 1) > 1e-4:
             raise SystemExit(f"{cond['id']}: ||Delta c||_F {dc_fro:.8g} does not reproduce {ref['dc_fro']:.8g}")
         rho = float(row_norm(masked_context(cb, dc))[0])
-        states = apriori_states(policy, cb, dc, z)                                   # delta-hat_k, the tube centres
+        states = apriori_states(policy, cz, dc, z)                                   # delta-hat_k, the tube centres
         first_norm = states.flatten(2).double().norm(dim=2).cpu().numpy()            # ||delta-hat_k|| [N+1, draws]
         saved = args.bound / f"{cond['id']}.npz"
         if saved.exists() and "first_norm" in np.load(saved):
             gap = float(np.max(np.abs(first_norm[1:] / np.load(saved)["first_norm"][1:, : args.draws] - 1)))
             if gap > 1e-3:
                 raise SystemExit(f"{cond['id']}: the tube's centres differ from run_context_bound's by {gap:.3g}")
-        tube = tube_flow_curvature(policy, cb, ch, z, states, dc, norms["a"], h, steps=args.steps,
-                                   moving_point=args.moving_point)
+        realized, extra = None, {}
+        if args.check_realized:          # the measured delta_k on the same draws: a CHECK, never in the bound
+            realized = sample_chunks(policy, frame_context(policy, o_prime, zbatch),
+                                     policy.noise(matched_draws, 0)[:zbatch], zbatch)[:, : args.draws] - z
+            extra = {"err_norm": (realized - states).flatten(2).double().norm(dim=2).cpu().numpy(),  # ||d - d-hat||
+                     "delta_norm": realized.flatten(2).double().norm(dim=2).cpu().numpy()}
+        if args.fixed:
+            tube = fixed_tube_curvature(policy, cb, z, states, dc, norms["a"], h, s_grid=s_grid,
+                                        random_dirs=args.random_dirs,
+                                        realized=realized)
+        else:
+            tube = tube_flow_curvature(policy, cb, ch, z, states, dc, norms["a"], h, s_grid=s_grid, steps=args.steps,
+                                       moving_point=args.moving_point, refine_interior=args.refine_interior,
+                                       starts=args.starts)
+        del realized
         del states
         k0_gap = None
         if args.predicted is not None:  # at every step: the centre value is the predicted run's constant x ||w-hat||^2
@@ -143,14 +179,25 @@ def main():
             t3 = float(h / 2 * np.sqrt(np.mean(inner ** 2)))
             t3_e0 = float(h / 2 * np.sqrt(np.mean(np.sum(norms["tau"] * tube["M_pred"], axis=0) ** 2)))
         savez_atomic(args.out / f"{cond['id']}.npz", **{k: v.astype(np.float64) for k, v in tube.items()},
-                     first_norm=first_norm)
+                     first_norm=first_norm, **extra)
         b = ref["T1_known"] + t3
         row = {"id": cond["id"], "family": cond["family"], "k": cond["k"], "dc_fro": dc_fro, "rho_masked": rho,
                "T1": ref["T1_known"], "T3": finite(t3), "B": finite(b), "diverged": not np.isfinite(b),
                "T3_centre": finite(t3_e0), "gain_max": float(np.nanmax(tube["gain"])),
                "gain_median": float(np.nanmedian(tube["gain"])),
-               "winner_share": [float(np.mean(tube["winner"][1:] == c)) for c in range(4)], "r_N": float(np.sqrt(np.mean(tube["r"][-1] ** 2))),
+               "winner_share": [float(np.mean(tube["winner"][1:] == c)) for c in range(int(tube["winner"].max()) + 1)], "r_N": float(np.sqrt(np.mean(tube["r"][-1] ** 2))),
                "k0_gap": k0_gap, "seconds": round(time.time() - start, 1)}
+        if "M_real" in tube:             # the check against the measured delta_k: how often, and by how much, its own
+            # curvature exceeds the a-priori M-bar, and T3 with M-bar floored there (the "floored" variant, same radii)
+            above = tube["M_real"][1:] > tube["M_bar"][1:] * (1 + 1e-9)
+            row["real_above_share"] = float(np.mean(above))
+            row["real_over_bar_max"] = float(np.max(tube["M_real"][1:] / np.maximum(tube["M_bar"][1:], 1e-300)))
+            with np.errstate(over="ignore", invalid="ignore"):
+                floor = np.maximum(tube["M_bar"], tube["M_real"])
+                row["T3_floor"] = finite(float(h / 2 * np.sqrt(np.mean(np.sum(norms["tau"] * floor, 0) ** 2))))
+        if extra:
+            row["inside"] = bool(np.all(extra["err_norm"] <= tube["r"] * (1 + 1e-9) + 1e-12))
+            row["err_over_r_max"] = float(np.max(extra["err_norm"][1:] / np.maximum(tube["r"][1:], 1e-300)))
         with log.open("a") as fh:
             fh.write(json.dumps(row) + "\n")
         print(f"{cond['id']:<26} ||dc||_F {dc_fro:9.4g}  T3 tube {t3:.4g} (centre {t3_e0:.4g})  gain max {row['gain_max']:.3f}  r_N {row['r_N']:.3g}  ({row['seconds']} s)",

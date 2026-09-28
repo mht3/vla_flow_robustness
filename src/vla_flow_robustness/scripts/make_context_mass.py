@@ -49,22 +49,33 @@ from pathlib import Path
 import numpy as np
 
 from ..plotting import context_mass, region_overlap
-from ..robustness_bound.region import cp_lower, margin, mass_bound
+from ..plotting.style import MAIN_SCALE
+from ..robustness_bound.region import cp_lower, kde_nd_shadow, margin, mass_bound
 from ..robustness_bound.transport import executed, w2
 from .collect_figure_data import MASS_ALPHA, REGION_COVERAGES, REGION_PCS, region_nll, regions_from
 from .make_context_bound import CURVATURE_DIRS, PREDICTED_RUN, TUBE_RUN, frame_targets, snap, use_predicted_curvature
-from .make_context_shift import sig3
+from .make_context_shift import plotted, sig3
 
 COVERAGES = (*REGION_COVERAGES, 0.99)       # the paper's regions, and a 99% set (7-9 grid cells from its edge)
 
 # the matched grid points of spatial_t0_step20 near 10, 30, 100 and 250, where the certificates part ways
 AT = (11.808419628650704, 32.82710463003262, 91.25863501250369, 253.69676826889005)
 # the paper table: two matched ||Delta c||_F levels, one column group each
-CERT_LEVELS = (91.25863501250369, 253.69676826889005)
-CERT_FAMILIES = (("zoom", "zoom"), ("brightness", "brightness"), ("contrast", "contrast"),
-                 ("saturation", "saturation"), ("gaussian_blur", "Gaussian blur"), ("noise", "pixel noise"))
+# (91 where both certificates hold, 180 where Theorem 2 has gone and Corollary 1 still certifies, 254 where it breaks,
+# 502 where only the measured budget still certifies)
+CERT_LEVELS = (91.25863501250369, 180.4269, 253.69676826889005, 501.6)
+# context_shift_matched's order: the largest context-to-action gain first
+CERT_FAMILIES = (("zoom", "Zoom"), ("contrast", "Contrast"), ("brightness", "Brightness"),
+                 ("saturation", "Saturation"), ("gaussian_blur", "Gaussian blur"), ("noise", "Pixel noise"))
 OVERLAP_FAMILY = "zoom"
 OVERLAP_K = (17, 20, 22)                        # matched grid points 32.8, 91.3 and 180
+# The region-overlap figures (the user's design, 2026-09-25): at the plotted levels nearest these ||Delta c||_F, every
+# family on PC1-PC2, with A_0.95 from a kernel density on the leading OVERLAP_PCS components (spatial_t0_step20: 64%
+# of the clean executed chunk's variance, against 51% for the three of the other figures), membership and margins
+# in those components: the exact estimate and its closed-form margin bound (region.kde_nd_margin).
+OVERLAP_LEVELS = (10.0, 100.0)
+OVERLAP_PCS = 5
+OVERLAP_COVERAGE = 0.95
 
 
 def jsonl(path):
@@ -87,7 +98,7 @@ def load(results):
     clean_paired = np.load(shift / "clouds" / "clean.npz")["a"].astype(np.float64)
     extra = mass / "clouds" / "clean.npz"
     clean = np.vstack([clean_paired, np.load(extra)["a"]]) if extra.exists() else clean_paired
-    measured = {r["id"]: r for r in jsonl(shift / "conditions.jsonl") if not r["control"]}
+    measured = {r["id"]: r for r in plotted(r for r in jsonl(shift / "conditions.jsonl") if not r["control"])}
     more = {r["id"] for r in jsonl(mass / "conditions.jsonl")}
     clouds = {}
     for cid in measured:
@@ -96,7 +107,7 @@ def load(results):
     bounds = {r["id"]: r for r in jsonl(results / "context_bound" / "conditions.jsonl")}
     translation = results / "context_translation"
     delta = {r["id"]: np.load(translation / "delta" / f"{r['id']}.npz")["delta"].astype(np.float64)
-             for r in jsonl(translation / "conditions.jsonl")}
+             for r in jsonl(translation / "conditions.jsonl") if r["id"] in measured}     # the plotted levels
     return calib, clean, clean_paired, clouds, measured, bounds, delta
 
 
@@ -176,6 +187,39 @@ def overlap(reg, clean, clouds, ids, coverage, pair=(0, 1)):
     return ov
 
 
+def write_family_overlaps(results, calib, clean, clean_paired, clouds, measured, bounds, delta, fig,
+                          families=MAIN_SCALE):
+    """context_region_overlap_<level>.pdf at each OVERLAP_LEVELS point: the six families at one matched ||Delta c||_F
+    on PC1-PC2, A_0.95 from the exact kernel density on the leading OVERLAP_PCS components; Q-hat and Theorem 1 +
+    Corollary 1 are mass_rows' own, with that region."""
+    reg = regions_from(calib, clean, k=OVERLAP_PCS, density="kde_nd", coverages=COVERAGES)
+    g = reg[OVERLAP_COVERAGE]
+    print(f"overlap region: {OVERLAP_PCS} components, level {g['c']:.4g}, clean P-hat(A) {g['P_A']:.4f}")
+
+    def project(a):
+        return (np.asarray(a, dtype=np.float64) - reg["mu"]) @ reg["components"].T
+
+    for lv in snap(OVERLAP_LEVELS, frame_targets(results)):
+        at = {f: min((m for m in measured.values() if f"ray_{m['family']}" == f),
+                     key=lambda m: abs(np.log(m["dc_fro"] / lv))) for f in families}
+        rows = {r["family"]: r for r in mass_rows(reg, clean, clouds, {m["id"]: m for m in at.values()}, bounds,
+                                                   delta)[OVERLAP_COVERAGE]}
+        pc_clean = project(clean_paired)
+        pcs = {f: project(clouds[at[f]["id"]][: len(clean_paired)]) for f in families}
+        everything = np.vstack([pc_clean[:, :2], *(v[:, :2] for v in pcs.values())])
+        lo, hi = everything.min(0), everything.max(0)
+        # the shadow of a 5-component region is wider than the clouds: its grid spans them with room on every side
+        axes = [np.linspace(lo[i] - 0.6 * (hi[i] - lo[i]), hi[i] + 0.6 * (hi[i] - lo[i]), 140) for i in (0, 1)]
+        shadow = kde_nd_shadow(reg["density"], *axes)
+        region_overlap.plot_families(pc_clean, pcs, rows, (*axes, shadow, g["c"]), fig,
+                                     f"context_region_overlap_{lv:.0f}", families, n_total=len(clean),
+                                     pcs=OVERLAP_PCS)
+        for f in families:
+            r = rows[f]
+            print(f"  ||dc||_F ~ {lv:.3g}  {f:18} Q-hat {100 * r['Q']:5.1f}%  Thm 1 + Cor 1 "
+                  f"{'--' if r['thm1_cor1'] is None else f'{100 * r['thm1_cor1']:5.1f}%'}")
+
+
 CURVATURE_NOTE = {"tube": "T3 with the tube constant M-bar, the sup of the curvature over every delta_k within r_k "
                           "of the first-order prediction (projected gradient ascent, 5 s-points)",
                   "realized": "T3 on 16, its curvature constants M along the realized segment: a posteriori, the "
@@ -238,50 +282,59 @@ def write_points(rows, at, out, coverage, suffix="", curvature="realized"):
 CERT_THEOREM1 = (("thm1_thm2", "Thm 1 + Thm 2", r"Thm.~1 + Thm.~2"), ("thm1_cor1", "Thm 1 + Cor 1", r"Thm.~1 + Cor.~1"))
 CERT_MEASURED = (("w2_thm2", "Measured W2 + Thm 2", r"Meas.~$W_2$ + Thm.~2"),
                  ("w2_cor1", "Measured W2 + Cor 1", r"Meas.~$W_2$ + Cor.~1"))
+CERT_MAIN = (*CERT_THEOREM1, CERT_MEASURED[1])      # the paper table: Theorem 1's two, and Corollary 1 at the measured
 
 
-def write_certificates(rows, out, coverage, suffix="", curvature="realized", certs=CERT_THEOREM1, stem=None,
+def write_certificates(rows, out, coverage, suffix="", curvature="realized", certs=CERT_MAIN, stem=None,
                        cert_levels=CERT_LEVELS):
-    """The paper table: per family, at each `cert_levels` matched ||Delta c||_F (CERT_LEVELS on the frame's grid), Q-hat and two certificates (`certs`:
-    (row key, markdown label, TeX label)), as percentages (a certificate is floored to 0.1%, since it is a lower
-    bound; 0.0% where it certifies nothing)."""
+    """The paper table, laid out as context_shift_matched: one block per `cert_levels` matched ||Delta c||_F
+    (CERT_LEVELS on the frame's grid), a row per family (CERT_FAMILIES) with its measured ||Delta c||_F, Q-hat and
+    the certificates `certs` ((row key, markdown label, TeX label)), as percentages (a certificate is floored to 0.1%,
+    since it is a lower bound; 0.0% where it certifies nothing)."""
     def at(f, lv):
         return min((r for r in rows if r["family"] == f"ray_{f}"), key=lambda r: abs(np.log(r["dc_fro"] / lv)))
 
     def cert(v):
         return "--" if v is None else f"{np.floor(1000 * max(v, 0.0)) / 10:.1f}%"
 
-    levels = [f"{lv:.0f}" for lv in cert_levels]
-    # markdown has no column groups: the level heads each group's first column, and the TeX gets real ones
-    md = ["| family | " + " | ".join(f"‖Δc‖_F ≈ {lv}: Q̂(A_τ) | " + " | ".join(c[1] for c in certs) for lv in levels)
-          + " |", "|---|" + "---|---|---|" * len(levels)]
-    tex = [r"\begin{tabular}{l " + " ".join("rrr" for _ in levels) + "}", r"\toprule",
-           " & " + " & ".join(fr"\multicolumn{{3}}{{c}}{{$\|\Delta c\|_F \approx {lv}$}}" for lv in levels) + r" \\",
-           "".join(fr"\cmidrule(lr){{{2 + 3 * i}-{4 + 3 * i}}}" for i in range(len(levels))),
-           "family & " + " & ".join(r"$\hat Q(A_\tau)$ & " + " & ".join(c[2] for c in certs) for _ in levels) + r" \\",
-           r"\midrule"]
     keys = [c[0] for c in certs]
-    csv = ["family," + ",".join(f"{k}_{lv}" for lv in levels for k in ("dc_fro", "Q", *keys))]
-    for f, name in CERT_FAMILIES:
-        cells, raw = [], []
-        for lv in cert_levels:
-            r = at(f, lv)
-            cells += [f"{100 * r['Q']:.1f}%", *(cert(r[k]) for k in keys)]
-            raw += [r["dc_fro"], r["Q"], *(r[k] for k in keys)]
-        md.append(f"| {name} | " + " | ".join(cells) + " |")
-        tex.append(f"{name} & " + " & ".join(c.replace("%", r"\%") for c in cells) + r" \\")
-        csv.append(f"{f}," + ",".join("" if v is None else f"{v:.6g}" for v in raw))
-    tex += [r"\bottomrule", r"\end{tabular}"]
+    n = 3 + len(certs)
+    md = ["| perturbation | ‖Δc‖_F | Q̂(A_τ) | " + " | ".join(c[1] for c in certs) + " |", "|---" * n + "|"]
+    tex = [r"\begin{tabular}{@{}l" + "r" * (n - 1) + "@{}}", r"    \toprule", "    Perturbation",
+           r"    & $\|\Delta c\|_F$", r"    & $\hat Q(A_\tau)$"] + [f"    & {c[2]}" for c in certs[:-1]] + \
+          [f"    & {certs[-1][2]} \\\\", r"    \midrule", ""]
+    csv = ["level,family,dc_fro,Q," + ",".join(keys)]
+    name_w = max(len(name) for _, name in CERT_FAMILIES) + 1
+    for i, lv in enumerate(cert_levels):
+        block = [(name, at(f, lv)) for f, name in CERT_FAMILIES]
+        cells = [[name, sig3(r["dc_fro"]), f"{100 * r['Q']:.1f}%", *(cert(r[k]) for k in keys)] for name, r in block]
+        tcells = [[c.replace("%", r"\%") for c in row] for row in cells]
+        width = [max(len(row[j]) for row in tcells) for j in range(n)]
+        md.append(f"| **‖Δc‖_F ≈ {sig3(lv)}** |" + " |" * (n - 1))
+        md += ["| " + " | ".join(row) + " |" for row in cells]
+        tex += [rf"    \multicolumn{{{n}}}{{@{{}}l}}{{\textbf{{Matched context magnitude $\approx {sig3(lv)}$}}}} \\",
+                r"    \addlinespace[3pt]"]
+        tex += ["    " + row[0].ljust(name_w) + " & " + row[1].rjust(width[1]) + " & "
+                + " & ".join(row[j].ljust(width[j]) for j in range(2, n)) + r" \\" for row in tcells]
+        tex += [r"    \bottomrule", r"\end{tabular}"] if i == len(cert_levels) - 1 else [r"    \midrule", ""]
+        csv += [f"{lv:.6g},{f}," + ",".join("" if v is None else f"{v:.6g}" for v in (r["dc_fro"], r["Q"],
+                                                                                    *(r[k] for k in keys)))
+                for (f, _), (_, r) in zip(CERT_FAMILIES, block, strict=True)]
     spread = max(abs(at(f, lv)["dc_fro"] / lv - 1) for f, _ in CERT_FAMILIES for lv in cert_levels)
-    what = (("Thm 1 + Thm 2 and Thm 1 + Cor 1 are the lower bounds on it from Theorem 1's bound through Theorem 2 "
-             f"and through Corollary 1, as plug-in estimates with {CURVATURE_SHORT[curvature]}")
-            if certs is CERT_THEOREM1 else
-            ("Measured W2 + Thm 2 reads Theorem 2 at the measured W2, and Measured W2 + Cor 1 reads Corollary 1 at the "
-             "measured translation (the Monte Carlo mean shift) and residual W2(P, Q - m), both on the same paired "
-             "draws as Q̂: the ground-truth budgets"))
+    theorem1 = [c for c in certs if c[0].startswith("thm1")]
+    measured = [c for c in certs if c[0].startswith("w2")]
+    what = []
+    if theorem1:
+        what.append(" and ".join(c[1] for c in theorem1) + " are the lower bounds on it from Theorem 1's bound through "
+                    "Theorem 2 and through Corollary 1, as plug-in estimates with " + CURVATURE_SHORT[curvature])
+    if measured:
+        what.append(" and ".join(c[1] for c in measured) + (" read" if len(measured) > 1 else " reads")
+                    + " the same at the ground-truth budgets (the measured "
+                    "W2; the measured translation, the Monte Carlo mean shift, with the residual W2(P, Q - m)), on the "
+                    "same paired draws as Q̂")
     note = (f"Clean region A_τ: the {100 * coverage:g}% highest-density sublevel set. At each level the six families "
             f"are matched in ||Δc||_F to within {100 * spread:.1f}%. Q̂(A_τ) is the Monte Carlo share of perturbed "
-            f"executed chunks in A_τ (2048 draws); {what}. 0.0% means nothing is certified.")
+            f"executed chunks in A_τ (2048 draws); " + "; ".join(what) + ". 0.0% means nothing is certified.")
     md += ["", note]
     stem = stem or f"context_mass_certificates_{coverage:g}{suffix}"
     (out / f"{stem}.md").write_text("\n".join(md) + "\n")
@@ -349,25 +402,8 @@ def main():
     context_mass.plot(rows[q], region, shown, fig, f"context_mass_{q:g}")
     context_mass.plot(rows[q], region, shown, fig, f"context_mass_{q:g}_corollary1", corollary=True)
 
-    ids = [f"cs_{args.overlap_family}_{k:02d}" for k in args.overlap_k]
-    ov = overlap(reg, clean_paired, clouds, ids, q)
-
-    def title_of(r):
-        def cert(v):
-            # floored: a lower bound rounded up would claim more than it certifies
-            if v is None:
-                return ": not computed"
-            return fr" $\geq {np.floor(100 * v):.0f}\%$" if v >= 0.01 else (r" $< 1\%$" if v > 0 else ": vacuous")
-
-        return [fr"$\|\Delta c\|_F = {r['dc_fro']:.3g}$", fr"$\hat Q(A_\tau) = {100 * r['Q']:.1f}\%$",
-                f"Theorem 1 + Corollary 1{cert(r['thm1_cor1'])}", fr"Measured $W_2$ + Corollary 1{cert(r['w2_cor1'])}"]
-
-    n_ov = min(len(clouds[i]) for i in ids)                  # the draws behind the overlap titles' Q-hat
-    region_overlap.plot(ov, {"regions": {f"{q:g}": region}}, fig, name=f"context_region_overlap_{q:g}",
-                        ids=ids, title_of=title_of,
-                        clean_label=r"clean $P$" if n_ov > len(clean_paired) else None,
-                        perturbed_label=(fr"perturbed $Q$, same noise ({len(clean_paired)} of {n_ov} each shown)"
-                                         if n_ov > len(clean_paired) else None))
+    if q == OVERLAP_COVERAGE:
+        write_family_overlaps(args.results, calib, clean, clean_paired, clouds, measured, bounds, delta, fig)
     targets = frame_targets(args.results)                 # spatial_t0_step20's levels on this frame's grid
     at, cert_levels = args.at or snap(AT, targets), snap(CERT_LEVELS, targets)
     print("\n".join(write_points(rows[q], at, table, q, "", args.curvature)))

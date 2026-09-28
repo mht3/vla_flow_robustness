@@ -9,7 +9,7 @@ and the context operator norm per unit ||Delta c||_F (both constant over the pla
 ||Delta c||_F level nearest to --levels. A last row gives max / min across families per column. W2 equals the paired
 RMS in every condition, so one number stands for both. The full per-condition data go to context_shift_all.csv.
 
-Writes context_shift{,_loglog,_linear,_linear_w2}.{pdf,png} to --fig, and context_shift_matched.{md,tex},
+Writes context_shift{,_loglog,_linear,_linear_w2}.pdf to --fig, and context_shift_matched.{md,tex},
 context_shift_points.{md,tex,csv} (every family at --points, the plotted quantities as they are), context_shift_all.csv
 and context_shift_caption.txt to --table.
 """
@@ -58,16 +58,29 @@ def sig3(v):
     return f"{round(v, d):.{max(d, 0)}f}"
 
 
+# The 20 of run_context_shift's 30 matched ||Delta c||_F levels every context figure and table draws (the user's
+# choice, 2026-09-25: the same points in every plot, and 20 rather than 30 for the tube's cost): every level a table
+# or figure reads (k = 7, 14, 17, 20, 22, 23, 25, 27) and a spread elsewhere, denser at the top. The runs keep all 30.
+PLOT_LEVELS = frozenset((0, 2, 4, 6, 7, 9, 11, 13, 14, 16, 17, 19, 20, 21, 22, 23, 24, 25, 27, 29))
+
+
+def plotted(rows):
+    """The rows on PLOT_LEVELS (a row has run_context_shift's grid index k)."""
+    return [r for r in rows if r.get("k") in PLOT_LEVELS]
+
+
 def load(results):
     rows = [json.loads(line) for line in (results / "conditions.jsonl").read_text().splitlines()]
     floors = {r["family"]: r["paired_rms"] for r in rows if r.get("control")}
     targets = json.loads((results / "targets.json").read_text())["targets"]
-    return [r for r in rows if not r.get("control")], floors, np.asarray(targets)
+    return plotted(r for r in rows if not r.get("control")), floors, np.asarray(targets)
 
 
 def levels_of(targets, levels):
-    """The target indices nearest (in log) to each of `levels`."""
-    return sorted({int(np.argmin(np.abs(np.log(targets) - np.log(v)))) for v in levels})
+    """The PLOT_LEVELS indices whose targets are nearest (in log) to each of `levels`."""
+    ks = np.array(sorted(k for k in PLOT_LEVELS if k < len(targets)))
+    t = np.log(np.asarray(targets)[ks])
+    return sorted({int(ks[np.argmin(np.abs(t - np.log(v)))]) for v in levels})
 
 
 def per_unit(rows, family, key):
@@ -97,14 +110,6 @@ def write_tables(rows, floors, targets, ks, out, draws, syn=()):
     head = ["family", "plateau W2 / ‖Δc‖_F (×10⁻⁴)", "‖Δo‖ / ‖Δc‖_F", "‖Δc‖_op / ‖Δc‖_F"] + \
         [f"W2 @ ‖Δc‖_F≈{v} (×10⁻³)" for v in lv]
     md = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
-    n = len(ks)
-    lo, hi = context_shift.PLATEAU
-    tex = [r"\begin{tabular}{l rrr " + "r" * n + "}", r"\toprule",
-           rf" & \multicolumn{{3}}{{c}}{{per unit $\|\Delta c\|_F$, plateau ${lo:g}$--${hi:g}$}} & "
-           r"\multicolumn{" + str(n) + r"}{c}{$W_2$ ($\times10^{-3}$) at $\|\Delta c\|_F \approx$} \\",
-           rf"\cmidrule(lr){{2-4}}\cmidrule(lr){{5-{4 + n}}}",
-           r"family & $W_2$ ($\times10^{-4}$) & $\|\Delta o\|_2$ & $\|\Delta c\|_{\mathrm{op}}$ & "
-           + " & ".join(lv) + r" \\", r"\midrule"]
     def cells(f, g, du, op, ws):
         return [label(f), sig3(g / GAIN_UNIT) + ("†" if f == "worst" else ""), "--" if du is None else sig3(du),
                 sig3(op)] + [sig3(w / SHIFT_UNIT) for w in ws]
@@ -112,21 +117,14 @@ def write_tables(rows, floors, targets, ks, out, draws, syn=()):
     for t in table:
         vals = cells(*t)
         md.append("| " + " | ".join(vals) + " |")
-        tex.append(" & ".join(vals) + r" \\")
     sp = [f"{v:.3g}×" for v in spread]
     md.append("| **max / min** | " + " | ".join(f"**{v}**" for v in sp) + " |")
-    tex += [r"\midrule", "max / min & " + " & ".join(v.replace("×", r"$\times$") for v in sp) + r" \\"]
     if extra:                           # the synthetic context directions, no image behind them
         md.append("| *synthetic context directions* |" + " |" * (len(head) - 1))
-        tex += [r"\midrule",
-                rf"\multicolumn{{{len(head)}}}{{l}}{{\emph{{synthetic context directions (no image)}}}} \\"]
         for t in extra:
             vals = cells(*t)
             md.append("| " + " | ".join(vals) + " |")
-            tex.append(" & ".join(vals) + r" \\")
-    tex += [r"\bottomrule", r"\end{tabular}"]
     (out / "context_shift_matched.md").write_text("\n".join(md) + "\n")
-    (out / "context_shift_matched.tex").write_text("\n".join(tex) + "\n")
 
     keys = ("family", "k", "target_dc", "du_norm", "clipped", "dc_fro", "dc_fro_rel", "dc_op", "w2", "paired_rms",
             "repaired", "mean_shift")
@@ -173,6 +171,50 @@ def write_tables(rows, floors, targets, ks, out, draws, syn=()):
                        "clean-vs-clean unpaired W2).")
     (out / "context_shift_caption.txt").write_text("\n".join(caption) + "\n")
     return md, caption
+
+
+TEX_NAME = {"worst": "Optimized context"}      # the appendix table's names (label() otherwise, sentence case)
+
+
+def tex_name(f):
+    if f.startswith("random_s"):
+        return f"Random context {int(f[len('random_s'):]) + 1}"
+    return TEX_NAME.get(f) or label(f)[:1].upper() + label(f)[1:]
+
+
+def write_matched_tex(rows, targets, ks, out, syn=()):
+    """context_shift_matched.tex, the appendix table: one block per matched ||Delta c||_F of `ks`, the image families
+    (largest gain first) and then the synthetic context directions, with the measured ||Delta c||_F, ||Delta o||_2
+    (* where the clip to [-1, 1] shortened it), ||Delta c||_op and the empirical W2, which equals the paired RMS to
+    three figures in every condition here (both are printed, "W2 / RMS", where they differ)."""
+    image, synthetic = order(rows), synthetic_names(syn)
+    rows = list(rows) + list(syn)
+
+    def cells(f, k):
+        r = next(r for r in rows if r["family"] == f and r["k"] == k)
+        du = "--" if r.get("du_norm") is None else sig3(r["du_norm"])
+        w2, rms = sig3(r["w2"]), sig3(r["paired_rms"])
+        return [tex_name(f), sig3(r["dc_fro"]), f"${du}^{{*}}$" if r.get("clipped") else du, sig3(r["dc_op"]),
+                w2 if w2 == rms else f"{w2} / {rms}"]
+
+    name_w = max(len(tex_name(f)) for f in image + synthetic) + 1
+    tex = [r"\begin{tabular}{@{}lrrrr@{}}", r"    \toprule", "    Perturbation", r"    & $\|\Delta c\|_F$",
+           r"    & $\|\Delta o\|_2$", r"    & $\|\Delta c\|_{\mathrm{op}}$",
+           r"    & \shortstack{Empirical $W_2$\\ / paired RMS} \\", r"    \midrule", ""]
+    for i, k in enumerate(ks):
+        block = [cells(f, k) for f in image + synthetic]
+        width = [max(len(c[j]) for c in block) for j in range(5)]
+
+        def line(c, width=width):
+            return ("    " + c[0].ljust(name_w) + " & " + c[1].rjust(width[1]) + " & "
+                    + " & ".join(c[j].ljust(width[j]) for j in (2, 3, 4)) + r" \\")
+        tex += [rf"    \multicolumn{{5}}{{@{{}}l}}{{\textbf{{Matched context magnitude $\approx {sig3(targets[k])}$}}}} \\",
+                r"    \addlinespace[3pt]"]
+        tex += [line(c) for c in block[:len(image)]]
+        if synthetic:
+            tex += [r"    \addlinespace[4pt]"] + [line(c) for c in block[len(image):]]
+        tex += [r"    \bottomrule", r"\end{tabular}"] if i == len(ks) - 1 else [r"    \midrule", ""]
+    (out / "context_shift_matched.tex").write_text("\n".join(tex) + "\n")
 
 
 def write_points(rows, targets, ks, out, syn=()):
@@ -222,8 +264,8 @@ def main():
     args = ap.parse_args()
     rows, floors, targets = load(args.results)
     syn_dir = args.synthetic or args.results.parent / "context_directions"
-    syn = ([json.loads(line) for line in (syn_dir / "conditions.jsonl").read_text().splitlines()]
-           if (syn_dir / "conditions.jsonl").exists() else [])
+    syn = plotted([json.loads(line) for line in (syn_dir / "conditions.jsonl").read_text().splitlines()]
+                  if (syn_dir / "conditions.jsonl").exists() else [])
     draws = json.loads((args.results / "summary.json").read_text())["draws"]
     args.fig.mkdir(parents=True, exist_ok=True)
     args.table.mkdir(parents=True, exist_ok=True)
@@ -232,6 +274,7 @@ def main():
                            name="context_shift" if scale == "gain" else f"context_shift_{scale}")
     md, caption = write_tables(rows, floors, targets, levels_of(targets, args.levels), args.table, draws, syn)
     points = write_points(rows, targets, levels_of(targets, args.points), args.table, syn)
+    write_matched_tex(rows, targets, levels_of(targets, args.points), args.table, syn)
     print("\n".join(md + [""] + caption + [""] + points))
 
 

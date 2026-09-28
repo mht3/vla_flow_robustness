@@ -44,7 +44,7 @@ from ..robustness_bound.flow_deviation import (
     rms_interval,
     step_statistics,
 )
-from ..robustness_bound.region import cp_lower, fit_density, fit_kde, level, margin, mass_bound, nll
+from ..robustness_bound.region import cp_lower, fit_density, fit_kde, fit_kde_nd, level, margin, mass_bound, nll
 from ..robustness_bound.transport import ACTION_DIM, N_EXEC, executed, paired_rms, w2
 
 FAMILIES = {"aug_brightness_both": "brightness", "aug_noise_both": "noise", "cam_wrist_yaw": "wrist_yaw",
@@ -157,7 +157,8 @@ def regions_from(calib, clean, k=REGION_PCS, density=REGION_DENSITY, coverages=R
     mu = calib[:half].mean(0)
     components = np.linalg.svd(calib[:half] - mu, full_matrices=False)[2][:k]
     project = lambda a: (np.asarray(a, dtype=np.float64) - mu) @ components.T          # noqa: E731
-    dens = (fit_kde if density == "kde" and k in (2, 3) else fit_density)(project(calib[:half]))
+    fit = fit_kde_nd if density == "kde_nd" else fit_kde if density == "kde" and k in (2, 3) else fit_density
+    dens = fit(project(calib[:half]))
     out = {"density": dens, "mu": mu, "components": components, "n_fit": half, "n_level": len(calib) - half}
     f = nll(dens, project(clean))
     for q in coverages:

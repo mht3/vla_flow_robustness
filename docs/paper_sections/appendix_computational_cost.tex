@@ -1,0 +1,105 @@
+% Appendix section: computational cost of Theorem 1 against direct sampling, for one frame.
+% Numbers: scripts/run_cost_benchmark.py -> results/pi05_libero_finetuned/spatial_t0_step20/cost_benchmark/
+%          global_brightness_dc250.json (2026-09-26); worst-case searches from the ablation runs' logs.
+% Suggested placement: A.2.2, after "Numerical Calculations of Curvature Constants"; referenced from Section 5
+% ("does not require knowledge of perturbed flow trajectories").
+
+\subsubsection{Computational Cost}
+\label{app:computational_cost}
+
+\paragraph{Setting.}
+All timings are wall-clock on a single NVIDIA GeForce RTX 5090 (32\,GB), PyTorch 2.7, in float32 with TF32 disabled
+and deterministic kernels, the numerics used for every result in the paper. The policy is $\pi_{0.5}$ (a Gemma-2B
+vision-language backbone and a 300M-parameter action expert; 15.4\,GiB of weights in float32), integrated with
+$N=10$ Euler steps on a $50\times32$ action chunk. The context $\vc$ is the layerwise key--value cache of the prefix,
+$18$ layers $\times$ (keys, values) $\times$ $968$ tokens $\times$ $256$, of which $5.27\times10^{6}$ entries lie on
+valid tokens. We time one frame (LIBERO-Spatial, black bowl) and one perturbation (whole-image brightness at
+$\|\Delta\vc\|_F=250$); the evaluation reproduces the reported values ($T_1=0.121$, bound $0.211$, measured
+$W_2=0.126$).
+
+\paragraph{What each approach evaluates.}
+Direct sampling runs the policy on the perturbed observation: one prefix forward pass for the perturbed context, then
+$n\times N$ velocity evaluations for $n$ noise draws, and the $W_2$ distance between the clean and perturbed clouds by
+an exact assignment on the CPU. Theorem~1 never runs the perturbed flow. It needs
+\begin{enumerate}
+    \item $\Delta\vc$: one prefix forward pass on the perturbed observation (batch 1);
+    \item the first-order term: $\hat\vdelta_{k+1}=\mJ^z_k\hat\vdelta_k+\mJ^c_k\Delta\vc$ along the clean trajectory,
+    one forward-mode Jacobian--vector product (JVP) per flow step with tangents on the state and on the context;
+    \item the operator norms $\|\mJ^z_k\|_{\mathrm{op}}$ and $\|\mT_{N,\ell+1}\|_{\mathrm{op}}$ by power iteration (10
+    iterations, each a JVP and a vector--Jacobian product); these depend only on the clean flow and are computed once
+    per frame, for all perturbations;
+    \item the tube constant $\widehat M_k$ of \eqref{eq:tube_curvature_grid}: at every flow step, every
+    $s\in\mathcal S_{\mathrm{tube}}$ and every candidate displacement, the second directional derivative
+    $\nabla^2u^\theta_{t_k}(\vx_k+s(\vd,\Delta\vc))[(\vd,\Delta\vc),(\vd,\Delta\vc)]$, evaluated exactly by a nested
+    forward-mode JVP; no Hessian is formed. The radius recursion \eqref{eq:tube_radii} makes the flow steps sequential.
+\end{enumerate}
+Our candidate set is the centre $\hat\vdelta_k$, the radial pair $\hat\vdelta_k(1\pm r_k/\|\hat\vdelta_k\|_F)$ and $R$
+fixed random unit directions $\hat\vdelta_k+r_k\vu_j$; with $|\mathcal S_{\mathrm{tube}}|=5$ and $R=2$ this is
+$5\times5$ evaluations per step and draw.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{l l r r r}
+\toprule
+\textbf{Stage} & \textbf{Operation} & \textbf{Calls} & \textbf{Time (s)} & \textbf{Peak (GiB)} \\
+\midrule
+\multicolumn{5}{l}{\emph{Once per frame}} \\
+Model load (float32) & -- & -- & 61 & 15.4 \\
+Clean contexts (batches 32, 16, 8) & prefix forward & 3 & 6.6 & 24.2 \\
+Clean trajectories, 128 draws & velocity & $80\times16$ & 2.7 & 18.5 \\
+Clean cloud, 512 draws (sampling) & velocity & $160\times32$ & 9.8 & 19.5 \\
+Operator norms, 8 draws & JVP + VJP & $750+750$ ($\times8$) & 82 & 21.9 \\
+\midrule
+\multicolumn{5}{l}{\emph{Per perturbation: direct sampling, $n=512$}} \\
+Perturbed context & prefix forward & $1$ ($\times32$) & 3.7 & 26.2 \\
+Perturbed cloud & velocity & $160\times32$ & 9.9 & 20.6 \\
+Exact $W_2$ (CPU) & assignment & -- & 0.01 & -- \\
+\textbf{Total} & & & \textbf{13.6} & \\
+\midrule
+\multicolumn{5}{l}{\emph{Per perturbation: Theorem 1}} \\
+$\Delta\vc$ & prefix forward & $1$ ($\times1$) & 0.16 & 17.7 \\
+First-order term, 128 draws & JVP & $40\times32$ & 6.8 & 24.9 \\
+$\hat\vdelta_k$ for the tube, 8 draws & JVP & $10\times8$ & 0.7 & 19.3 \\
+Tube constant, 8 draws, $5\times5$ grid & nested JVP & $140\times16$ & 36.3 & 23.3 \\
+\textbf{Total} & & & \textbf{44.0} & \\
+\quad tube, $7\times7$ grid & nested JVP & $259\times16$ & 67.1 & 23.3 \\
+\quad tube, $11\times5$ grid ($s\in\{0,\tfrac1N,\ldots,1\}$) & nested JVP & $308\times16$ & 79.8 & 23.3 \\
+\midrule
+\multicolumn{5}{l}{\emph{References (not needed by Theorem 1)}} \\
+Actual-direction constant, 16 draws & velocity, nested JVP & $10+50$ ($\times16$) & 15.1 & 23.8 \\
+Unrestricted state direction & nested JVP, HVP & per perturbation & 48 & -- \\
+Unrestricted joint direction & HVP power method & per frame & 542 & -- \\
+\bottomrule
+\end{tabular}
+\caption{Wall-clock time and peak GPU memory (allocated, including the 15.4\,GiB of weights and the cached clean
+contexts) for one frame and one perturbation. ``Calls'' counts network evaluations at the batch size given after
+$\times$; one flow step at batch $B$ evaluates the 50-token action expert against the cached 968-token context. The
+three tube grids give the same $T_3$ for this perturbation. The unrestricted searches use forward-over-reverse
+Hessian--vector products (HVP), which hold the reverse graph over the context and limit the batch to 4.}
+\label{tab:computational_cost}
+\end{table}
+
+\paragraph{Unit costs.}
+At these batch sizes one velocity evaluation costs 1.9\,ms per draw and step, one JVP with state and context tangents
+5.3\,ms ($2.8\times$), and one nested JVP (a second directional derivative) 16\,ms per candidate, draw and step
+($8.5\times$). The cost of the tube search is therefore
+$N\,|\mathcal S_{\mathrm{tube}}|\,|\mathcal D|\,n_{\mathrm{tube}}$ nested JVPs, linear in each factor
+(Table~\ref{tab:computational_cost}: 36, 67 and 80\,s for 25, 49 and 55 evaluations per step and draw), and
+sequential over the $N$ steps.
+
+\paragraph{Memory.}
+Every derivative pass carries a tangent copy of the 5.3-million-entry context per row, which sets the batch sizes: 32
+rows for the first-order JVP (24.9\,GiB peak), 16 for the nested JVP (23.3\,GiB), and 4 for the reverse-mode HVPs of
+the unrestricted searches. Everything fits on one 32\,GB GPU in float32; the weights alone take 15.4\,GiB.
+
+\paragraph{Comparison with direct sampling.}
+For a single known perturbation, direct sampling is cheaper: 13.6\,s for 512 draws against 44\,s for Theorem~1 (plus
+82\,s per frame for the operator norms, shared by every perturbation of that frame). Theorem~1 is not a faster
+estimator of $W_2$, and we do not claim it is. It computes something different: an upper bound built from the clean
+flow's derivatives and $\Delta\vc$ alone, with no perturbed trajectory, which splits the shift into a first-order part
+and a curvature remainder. Its cost is dominated (about 80\%) by the tube search, which grows with the grid; the
+first-order term alone costs 7.5\,s. The curvature constants of the ablation are much more expensive: the unrestricted
+joint-direction search takes 9 minutes per frame, and its bound is vacuous from $\|\Delta\vc\|_F\approx46$ on
+(Appendix~\ref{app:tabular}).

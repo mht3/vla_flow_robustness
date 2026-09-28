@@ -100,6 +100,79 @@ def fit_kde(samples, cells=None, pad=0.15):
     return out
 
 
+def fit_kde_nd(samples):
+    """A Gaussian kernel density estimate in any dimension, evaluated EXACTLY (no grid), for regions on more principal
+    components than a grid can hold. Scott's bandwidth on the sample covariance, which is diagonal for principal-
+    component scores: the kernel is H = diag(h_j^2), h_j = n^(-1/(d+4)) sd_j. f = -log p is then one-sidedly smooth,
+    grad^2 f = H^-1 - Cov_w(H^-1 (x - x_i)) <= H^-1 (the kernel's own curvature less a covariance, w the posterior
+    weights of the kernels at x), which kde_nd_margin turns into a closed-form lower bound on the margin."""
+    x = np.asarray(samples, dtype=np.float64)
+    n, d = x.shape
+    h = n ** (-1.0 / (d + 4)) * x.std(0, ddof=1)
+    return {"kind": "kde_nd", "samples": x, "h": h, "mu": x.mean(0), "cov": np.cov(x.T),
+            "const": float(np.log(n) + np.log(h).sum() + 0.5 * d * np.log(2 * np.pi))}
+
+
+def kde_nd_terms(density, a, chunk=256, grad=False):
+    """f(a) = -log p(a) [M] of the exact n-dimensional kernel estimate, and with `grad` its gradient
+    H^-1 (a - sum_i w_i x_i) [M, d] (w the posterior weights of the kernels at a)."""
+    a = np.atleast_2d(np.asarray(a, dtype=np.float64))
+    x, h = density["samples"], density["h"]
+    f, g = np.empty(len(a)), np.empty(a.shape) if grad else None
+    for s in range(0, len(a), chunk):
+        z = (a[s:s + chunk, None, :] - x[None]) / h                          # [m, n, d]
+        e = -0.5 * np.einsum("mnd,mnd->mn", z, z)
+        top = e.max(1, keepdims=True)
+        w = np.exp(e - top)
+        tot = w.sum(1, keepdims=True)
+        f[s:s + chunk] = density["const"] - (top[:, 0] + np.log(tot[:, 0]))
+        if grad:
+            g[s:s + chunk] = (a[s:s + chunk] - (w / tot) @ x) / h**2
+    return (f, g) if grad else f
+
+
+def kde_nd_margin(density, c, a):
+    """A lower bound on d(a) for the exact n-dimensional kernel estimate, [M]: from grad^2 f <= H^-1,
+    f(a + u) <= f(a) + ||grad f(a)|| rho + rho^2 / (2 h_min^2) for every ||u|| <= rho, so the ball of radius
+    rho* = h_min^2 (-g + (g^2 + 2 (c - f(a)) / h_min^2)^(1/2)), g = ||grad f(a)||, lies inside {f <= c}: d(a) >= rho*.
+    Exact f, no grid; 0 for a outside."""
+    f, grad = kde_nd_terms(density, a, grad=True)
+    g = np.linalg.norm(grad, axis=1)
+    h2 = float(density["h"].min()) ** 2
+    slack = np.maximum(c - f, 0.0)
+    return np.where(f <= c, h2 * (-g + np.sqrt(g**2 + 2 * slack / h2)), 0.0)
+
+
+def kde_nd_shadow(density, axis_0, axis_1, pair=(0, 1), top=32, iters=15):
+    """For drawing: min over the other coordinates of f on the grid axis_0 x axis_1 of the components `pair`, the
+    2-D projection ("shadow") of every sublevel set. At each node the other coordinates start at the best of the
+    `top` samples nearest in the plane and climb p by mean-shift (which never lowers a Gaussian mixture), so the
+    value is an upper estimate of the min and the drawn shadow lies inside the true one. [len(axis_0), len(axis_1)]."""
+    x, h = density["samples"], density["h"]
+    a, b = pair
+    other = [j for j in range(x.shape[1]) if j not in pair]
+    X, Y = np.meshgrid(axis_0, axis_1, indexing="ij")
+    nodes = np.stack([X.ravel(), Y.ravel()], 1)
+    plane = -0.5 * (((nodes[:, None, 0] - x[None, :, a]) / h[a]) ** 2 + ((nodes[:, None, 1] - x[None, :, b]) / h[b]) ** 2)
+    near = np.argsort(-plane, axis=1)[:, :top]                               # [nodes, top]
+    best = np.full(len(nodes), np.inf)
+    pts = np.empty((len(nodes), x.shape[1]))
+    for j in range(top):
+        cand = np.empty((len(nodes), x.shape[1]))
+        cand[:, a], cand[:, b] = nodes[:, 0], nodes[:, 1]
+        cand[:, other] = x[near[:, j]][:, other]
+        f = kde_nd_terms(density, cand)
+        up = f < best
+        best[up], pts[up] = f[up], cand[up]
+    for _ in range(iters):                                                   # mean-shift in the other coordinates
+        for s in range(0, len(pts), 256):
+            z = (pts[s:s + 256, None, :] - x[None]) / h
+            e = -0.5 * np.einsum("mnd,mnd->mn", z, z)
+            w = np.exp(e - e.max(1, keepdims=True))
+            pts[s:s + 256, other] = (w / w.sum(1, keepdims=True)) @ x[:, other]
+    return np.minimum(best, kde_nd_terms(density, pts)).reshape(X.shape)
+
+
 def whitened(density, a):
     """y = V^T (a - mu): the centred points in the eigenbasis of Sigma, [M, d]."""
     return (np.atleast_2d(np.asarray(a, dtype=np.float64)) - density["mu"]) @ density["evecs"]
@@ -108,6 +181,8 @@ def whitened(density, a):
 def nll(density, a):
     """f(a) = -log p(a), [M]: the kernel estimate's value, or for the Gaussian 1/2 (a - mu)^T Sigma^{-1} (a - mu)
     (its negative log density up to a constant the level absorbs)."""
+    if density["kind"] == "kde_nd":
+        return kde_nd_terms(density, a)
     if density["kind"] == "kde":
         a = np.atleast_2d(np.asarray(a, dtype=np.float64))
         return density["interp"](a) if "interp" in density else -density["kde"].logpdf(a.T)
@@ -134,6 +209,8 @@ def margin(density, c, a, iters=200):
     certified on the boundary (a y_j = 0 along the smallest eigen-direction keeps g bounded at -lambda_min), the lower
     bound sqrt(lambda_min) (rho - r), r the Mahalanobis radius of a, is used instead, as the theorem allows.
     """
+    if density["kind"] == "kde_nd":
+        return kde_nd_margin(density, c, a)
     if density["kind"] == "kde":
         return kde_margin(density, c, a)
     y = whitened(density, a)

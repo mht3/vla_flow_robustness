@@ -99,6 +99,8 @@ def main():
     ap.add_argument("--only", nargs="*", default=None, help="run only these condition ids (a timing probe)")
     ap.add_argument("--known-only", action="store_true",
                     help="Theorem 1 with the known Delta c only: skip the estimated-Delta-c reading (about half the cost)")
+    ap.add_argument("--s-points", type=int, default=len(S_GRID),
+                    help="points of the s grid of the actual-direction constant M_{k,v_k} (known Delta c)")
     ap.add_argument("--no-curvature", action="store_true",
                     help="with --known-only: skip the actual-direction constant M_{k,v_k} (and so T3_known), keeping T1, "
                          "the clean norms, ||delta-hat_k|| and the measured ||delta_k|| (a frame bounded by the tube alone)")
@@ -107,6 +109,9 @@ def main():
     ap.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
     ap.add_argument("--frame", default="spatial_t0_step20")
     args = ap.parse_args()
+    s_grid = S_GRID if args.s_points == len(S_GRID) else tuple(float(v) for v in np.linspace(0, 1, args.s_points))
+    if s_grid != S_GRID and not args.known_only:
+        raise SystemExit("--s-points sets the known-Delta-c constant's grid only: use it with --known-only")
     if args.no_curvature and not args.known_only:
         raise SystemExit("--no-curvature needs --known-only")
     matched_run = json.loads((args.matched / "run.json").read_text())
@@ -119,7 +124,7 @@ def main():
 
     exact_numerics()
     start_run(args.out, matched=str(args.matched.resolve()), t1_draws=t1_draws, slack_draws=args.slack_draws,
-              batch=args.batch, t1_batch=t1_batch, norm_batch=args.norm_batch, s_grid=list(S_GRID),
+              batch=args.batch, t1_batch=t1_batch, norm_batch=args.norm_batch, s_grid=list(s_grid),
               checkpoint=args.checkpoint,
               frame=args.frame)
     plan = [p for p in json.loads((args.matched / "targets.json").read_text())["plan"] if not p["control"]]
@@ -219,7 +224,7 @@ def main():
             print(f"{cond['id']:<26} ||dc||_F {dc_fro:9.4g}  known: T1 {t1_known:.4g}  (W2 "
                   f"{measured[cond['id']]['w2']:.4g}; {time.time() - start:.0f} s)", flush=True)
             continue
-        m_known = joint_flow_curvature(policy, c, zs, z_prime - zs, dc)
+        m_known = joint_flow_curvature(policy, c, zs, z_prime - zs, dc, s_grid=s_grid)
         zero = np.zeros_like(norms["a"])
         known = {"du_norm": 0.0, "h": h, "constants": {"M_flow": m_known, "M_VLM": 0.0}, "dc_hat_norm": dc_fro,
                  "forcing_norm": forcing, "first_order_norm": first_norm, "step_norms": None,
