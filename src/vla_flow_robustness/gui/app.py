@@ -150,7 +150,7 @@ class App:
                                                      "factory pose")
 
             with gui.add_folder("image effects", expand_by_default=True):
-                gui.add_html(theme.note("the paper's operators (vla_flow_robustness.perturbations); blur and "
+                gui.add_html(theme.note("the paper's operators (vla_flow_robustness.perturbations); box blur and "
                                         "grayscale are viewer-only"))
                 self.obs_preset = gui.add_dropdown("image preset", list(OBS_PRESETS), initial_value="clean")
                 self.effect_cameras = gui.add_dropdown("apply to", list(CAMERA_CHOICES), initial_value="both")
@@ -162,7 +162,8 @@ class App:
                     "hue": gui.add_slider("hue shift (turns)", -0.5, 0.5, 0.01, 0.0),
                     "sharpness": gui.add_slider("sharpness", 0.0, 4.0, 0.1, 1.0),
                     "zoom": gui.add_slider("zoom", 1.0, 2.0, 0.05, 1.0),
-                    "blur": gui.add_slider("blur kernel", 0, 15, 1, 0),
+                    "gaussian_blur": gui.add_slider("gaussian blur sigma (px)", 0.0, 5.0, 0.05, 0.0),
+                    "blur": gui.add_slider("box blur kernel", 0, 15, 1, 0),
                     "grayscale": gui.add_checkbox("grayscale", False),
                 }
 

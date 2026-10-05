@@ -5,7 +5,7 @@ import pytest
 
 from vla_flow_robustness.gui.analysis.camera import camera_angles, camera_quat
 from vla_flow_robustness.gui.analysis.perturb import ImageEffects
-from vla_flow_robustness.perturbations import IMAGE_KEYS, apply, quat_about_local_axis
+from vla_flow_robustness.perturbations import IDENTITY, IMAGE_KEYS, OPS, apply, quat_about_local_axis
 
 
 @pytest.fixture
@@ -14,12 +14,19 @@ def pixels():
     return {k: rng.integers(0, 256, (32, 32, 3), dtype=np.uint8) for k in IMAGE_KEYS}
 
 
-@pytest.mark.parametrize("op,value,images", [("brightness", 1.2, (0, 1)), ("noise", 0.1, (1,))])
+@pytest.mark.parametrize("op,value,images", [("brightness", 1.2, (0, 1)), ("noise", 0.1, (1,)),
+                                             ("gaussian_blur", 1.0, (0, 1))])
 def test_one_effect_equals_the_paper_operator(pixels, op, value, images):
     effects = ImageEffects(**{op: value}, images=images)
     expected = apply(pixels, op, value, images=images)
     for key in IMAGE_KEYS:
         assert np.array_equal(effects.apply(pixels[key], camera_key=key), expected[key])
+
+
+def test_every_paper_operator_is_an_effect():
+    # The app builds ImageEffects from one control per entry of OPS, so an operator missing here stops it at start-up.
+    assert not ImageEffects(**IDENTITY).active
+    assert {op for op, _ in ImageEffects(**{op: IDENTITY[op] + 0.5 for op in OPS}).paper_ops} == set(OPS)
 
 
 def test_patch_mask_confines_the_effect(pixels):

@@ -62,6 +62,7 @@ class ObservationConfig:
     hue: float = 0.0
     sharpness: float = 1.0
     zoom: float = 1.0
+    gaussian_blur: float = 0.0
     blur: int = 0
     grayscale: bool = False
     cameras: str = "both"

@@ -2,7 +2,7 @@
 
 Image effects go through the paper's operators (``vla_flow_robustness.perturbations``), so a condition set in the GUI
 feeds the policy byte-for-byte the images the paper's sweeps did: one active operator on the listed cameras equals
-``perturbations.apply``. Blur and grayscale are GUI-only extras. Effects are applied to the raw camera images, before
+``perturbations.apply``. Box blur and grayscale are GUI-only extras. Effects are applied to the raw camera images, before
 lerobot's preprocessing, and to the displayed frame, so what is shown is what the policy is fed.
 """
 
@@ -18,7 +18,7 @@ from ...perturbations import IDENTITY, IMAGE_KEYS, perturb_image
 from ...sim.handles import ROBOT_PREFIXES, find_sim
 
 # Order of application when several effects are on; noise last, so it is the paper's noise image on top.
-PAPER_ORDER = ("zoom", "hue", "saturation", "contrast", "brightness", "sharpness")
+PAPER_ORDER = ("zoom", "hue", "saturation", "contrast", "brightness", "sharpness", "gaussian_blur")
 
 CAMERA_CHOICES = {"both": (0, 1), "agentview": (0,), "wrist": (1,)}
 
@@ -62,6 +62,7 @@ class ImageEffects:
     hue: float = 0.0
     sharpness: float = 1.0
     zoom: float = 1.0
+    gaussian_blur: float = 0.0
     blur: int = 0
     grayscale: bool = False
     images: tuple[int, ...] = (0, 1)
