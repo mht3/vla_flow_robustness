@@ -50,14 +50,20 @@ Python 3.12 and a CUDA GPU (about 10 GB in bfloat16, 20 GB in float32).
 
 ```bash
 conda create -n vla_flow python=3.12 && conda activate vla_flow
-# RTX 50xx (sm_120) needs the cu128 wheels; torchcodec 0.3.0 matches torch 2.7
 pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cu128
 pip install -e ".[dev]"
-conda install -c conda-forge "ffmpeg=7"   # torchcodec needs the FFmpeg shared libraries
-pip uninstall -y opencv-python            # headless rendering
+conda install -c conda-forge "ffmpeg=7"
+pip uninstall -y opencv-python
 pip install --force-reinstall --no-deps "opencv-python-headless>=4.9,<4.14"
 python -m vla_flow_robustness.scripts.setup_libero --download-assets
 ```
 
 pi0.5 uses the gated PaliGemma tokenizer (`google/paligemma-3b-pt-224`): accept the Gemma license on its Hugging Face
 page, then run `hf auth login`.
+
+
+## Running the GUI and Bound Visualization
+
+```bash
+python -m vla_flow_robustness.gui
+```
