@@ -58,9 +58,19 @@ class Context:
         layers = [(tensors[2 * i], tensors[2 * i + 1], window) for i, (*_, window) in enumerate(self.kv)]
         return Context(DynamicCache(tuple(layers)), self.pad)
 
+    def replicate(self, n):
+        """Expand a batch-one prefix to n independent action draws."""
+        if self.batch != 1 and self.batch != n:
+            raise ValueError("Only a batch-one context can be replicated")
+        ctx = self.with_tensors(tuple(t.expand(n, *t.shape[1:]) for t in self.tensors))
+        return replace(ctx, pad=self.pad.expand(n, -1))
+
     def change(self, c_prime):
         """Delta c = c' - c in the layout of `tensors`."""
-        return tuple(b - a for a, b in zip(self.tensors, c_prime.tensors, strict=True))
+        if not torch.equal(self.pad, c_prime.pad):
+            raise ValueError("Clean and perturbed prefix masks must match")
+        keep = self.pad[:, None, :, None]
+        return tuple((b - a) * keep for a, b in zip(self.tensors, c_prime.tensors, strict=True))
 
 
 class Policy:

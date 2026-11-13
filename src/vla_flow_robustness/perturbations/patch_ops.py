@@ -1,19 +1,8 @@
-"""Local image operators on one square patch of one camera's policy image (preprocessed, [-1, 1], 224 x 224).
+"""Image perturbations in model pixels [-1,1].
 
-Each operator is applied to the image and only the patch is kept, so outside the patch o' = o. The strength of each:
-
-    noise       ||Delta o|| before the clip along one fixed Gaussian pattern (object_patch.noise_direction)
-    blur        sigma in pixels of a Gaussian blur of the whole image (reflect-padded), pasted into the patch
-    brightness  p: the patch scaled by 1 + p (in [0, 1] units, torchvision's brightness)
-    contrast    p: the patch's deviations from its own grey mean scaled by 1 + p (local contrast, in [0, 1] units;
-                on the whole image it is torchvision's contrast)
-    saturation  p: each pixel's deviation from its own grey value scaled by 1 + p (torchvision's saturation blend)
-    warp        theta: a swirl, the patch's content rotated about its centre by theta * b(x, y) radians, b a
-                cos^2 x cos^2 bump that is 1 at the centre and 0 on the patch's edge, so the warp stays inside the patch
-                and joins the image continuously (bilinear resampling of the unwarped image)
-
-Grey is the Rec. 601 luma. Every result is clipped to [-1, 1]. The strengths are one-sided (brighter, sharper, more
-saturated, blurrier), the way the paper's rays point. A region that is the whole image makes an operator global.
+Brightness/contrast/saturation strength is an additive gain (0.1 = +10%);
+noise is the pre-clipping L2 magnitude; blur is sigma in pixels; warp is radians.
+Only the selected region changes. No simulator or object-segmentation code is needed.
 """
 
 import math
@@ -24,9 +13,7 @@ import torch
 import torch.nn.functional as F
 from torchvision.transforms import functional as TF
 
-from .object_patch import noise_direction
-
-OPS = ("noise", "blur", "brightness", "contrast", "saturation", "warp")
+OPS = ("noise", "blur", "brightness", "contrast", "saturation", "warp", "temperature", "gradient")
 LUMA = (0.299, 0.587, 0.114)
 
 
@@ -60,8 +47,20 @@ def swirl(img, r0, r1, c0, c1, theta):
 
 def apply_patch_op(o, slot, region, op, strength, seed=0):
     """o' with operator `op` at `strength` on the patch `region` [H, W] of camera `slot` (see the module doc)."""
+    if not np.isfinite(strength) or strength < 0:
+        raise ValueError("strength must be finite and nonnegative")
+    if slot not in o.cameras:
+        raise ValueError("Selected slot is not a camera")
+    region = np.asarray(region, dtype=bool)
+    if region.shape != tuple(o.images[slot].shape[-2:]) or not region.any():
+        raise ValueError("region must be a nonempty mask matching the image")
+    if strength == 0:
+        return o
     if op == "noise":
-        u = noise_direction(o, slot, region, seed)
+        g = np.random.default_rng(seed).standard_normal((3, *region.shape)) * region[None]
+        g /= np.linalg.norm(g)
+        u = [torch.zeros_like(img) for img in o.images]
+        u[slot] = torch.as_tensor(g, device=u[slot].device, dtype=u[slot].dtype)[None]
         return replace(o, images=tuple((a + strength * d).clamp(-1, 1) for a, d in zip(o.images, u, strict=True)))
     img = o.images[slot]
     x = (img.double() + 1) / 2                                            # [0, 1]
@@ -79,6 +78,13 @@ def apply_patch_op(o, slot, region, op, strength, seed=0):
         out = g + (1 + strength) * (x - g)
     elif op == "warp":
         out = swirl(x, r0, r1, c0, c1, float(strength))
+    elif op == "temperature":
+        gain = torch.tensor((1 + strength, 1.0, 1 - strength), dtype=x.dtype, device=x.device).view(3, 1, 1)
+        out = x * gain / (1 + (LUMA[0] - LUMA[2]) * strength)
+    elif op == "gradient":
+        cols = torch.arange(x.shape[-1], dtype=x.dtype, device=x.device)
+        ramp = ((cols - c0) / max(c1 - 1 - c0, 1)).clamp(0, 1)
+        out = x * (1 - strength * ramp)
     else:
         raise ValueError(f"unknown patch operator {op}")
     on = torch.as_tensor(region, device=img.device)

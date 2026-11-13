@@ -1,1 +1,0 @@
-Location for stored data used for analysis such as jacobian calculations on frames, image results/pdfs, etc.

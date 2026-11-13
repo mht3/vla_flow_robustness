@@ -15,9 +15,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-from ...plotting.style import CLEAN_DOT, FAINT, GRID, INK, MUTED, PERTURBED_DOT  # noqa: E402
-from ...robustness_bound.geometry import field_change, pca_axes, radius  # noqa: E402
-from ...robustness_bound.transport import transport, w2  # noqa: E402
+from ...transport import transport, w2  # noqa: E402
+from ..common.style import CLEAN_DOT, FAINT, GRID, INK, MUTED, PERTURBED_DOT  # noqa: E402
+from .geometry import field_change, pca_axes, radius  # noqa: E402
 
 STYLE = {
     "font.family": "DejaVu Sans", "font.size": 9, "axes.titlesize": 9.5, "axes.labelsize": 8.5,

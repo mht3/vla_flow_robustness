@@ -13,9 +13,9 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from ...frame_analysis.conditions import FIELD_SHOWCASE
 from ...perturbations import IDENTITY, IMAGE_KEYS, perturb_image
 from ...sim.handles import ROBOT_PREFIXES, find_sim
+from .presets import FIELD_SHOWCASE
 
 # Order of application when several effects are on; noise last, so it is the paper's noise image on top.
 PAPER_ORDER = ("zoom", "hue", "saturation", "contrast", "brightness", "sharpness", "gaussian_blur")

@@ -104,7 +104,7 @@ class App:
             self.pause_at = gui.add_number(
                 "pause at step (0 = off)", 0, min=0, max=600, step=1,
                 hint="pause the rollout automatically after this many environment steps; the paper's object frame "
-                     "is step 40 of task 5. Then press Measure this frame.")
+                     "is step 10 of task 1. Then press Measure this frame.")
             self.duration_s = gui.add_number(
                 "rollout duration (s)", 8.0, min=0.5, max=300.0, step=0.5,
                 hint="running time, pauses excluded; the episode continues after success until an environment "

@@ -1,6 +1,0 @@
-W2 by optimal assignment equals the shared-noise paired RMS in 100 of 120 conditions (at most 137 of 512 draws re-paired); ||mean shift|| is at least 4% of W2.
-||Δo|| is the l2 norm of the change of both camera inputs (preprocessed pixels in [-1, 1]); actions are in the policy's normalized units (each dimension standardized by its training mean and std).
-Measured ||Δc||_F is within 0.995-1.037 of its matched target.
-Plateau: median over 0.3 <= ||Δc||_F <= 100, where each family's shift is proportional to ||Δc||_F; the per-unit columns are the same at every level.
-Every tabled W2 is more than 310 float32 floors of its family.
-Figure only: above ||Δc||_F ~ 100 the response turns nonlinear; the clip to [-1, 1] shortens ||Δo|| for contrast from 1.22e+03, saturation from 1.22e+03, brightness from 2.46e+03. At the smallest sizes the shift is 5-16x its float32 floor (the wiggles there).

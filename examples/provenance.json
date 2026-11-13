@@ -1,0 +1,28 @@
+{
+  "spatial_t0_step20.npz": {
+    "dataset": "LIBERO",
+    "suite": "libero_spatial",
+    "task_id": 0,
+    "step": 20,
+    "initial_state": 0,
+    "reset_seed": 1000
+  },
+  "object_t1_step10.npz": {
+    "dataset": "LIBERO",
+    "suite": "libero_object",
+    "task_id": 1,
+    "step": 10,
+    "initial_state": 0,
+    "reset_seed": 1000
+  },
+  "droid_towel.npz": {
+    "dataset": "DROID 100-episode RLDS sample",
+    "source": "gs://gresearch/robotics/droid_100",
+    "shard": "r2d2_faceblur-train.tfrecord-00016-of-00031",
+    "record_index": 0,
+    "frame_index": 471,
+    "source_record_sha256": "7243726107b1921cedfc02cc23b024e1faa0fabf9ae4dcd5569506fa88a67f62",
+    "images": "224x224 uint8 camera inputs preserved from the paper run",
+    "training_overlap": "unverified; source split is train"
+  }
+}

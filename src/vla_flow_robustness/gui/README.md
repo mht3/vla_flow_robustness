@@ -1,1 +1,1 @@
-GUI for visualizing image input perturbations for the Libero dataset. Must load a policy from models/.
+See the repository [README](../../../README.md#interactive-gui) for installation and launch instructions.

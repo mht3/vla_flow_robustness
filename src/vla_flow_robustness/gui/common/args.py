@@ -28,7 +28,7 @@ def parse(description: str, argv: list[str] | None = None) -> Options:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     # No default here: resolving models.DEFAULT_CHECKPOINT imports the hub before --offline can take effect.
     ap.add_argument("--checkpoint", default=None,
-                    help="pi0.5 LeRobot checkpoint folder or Hub id (default: lerobot/pi05_libero_finetuned)")
+                    help="pi0.5 LeRobot checkpoint folder or Hub id (default: lerobot/pi05_libero_finetuned_v044)")
     ap.add_argument("--dtype", choices=["bfloat16", "float32"], default=None,
                     help="policy dtype (default: the checkpoint's bfloat16; float32 needs ~19 GB)")
     ap.add_argument("--host", default="127.0.0.1")

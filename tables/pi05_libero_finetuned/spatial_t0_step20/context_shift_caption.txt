@@ -1,7 +1,0 @@
-W2 by optimal assignment equals the shared-noise paired RMS in 120 of 120 conditions (no draw re-paired); ||mean shift|| is at least 98% of W2.
-||Δo|| is the l2 norm of the change of both camera inputs (preprocessed pixels in [-1, 1]); actions are in the policy's normalized units (each dimension standardized by its training mean and std).
-Measured ||Δc||_F is within 0.977-1.048 of its matched target.
-Plateau: median over 0.3 <= ||Δc||_F <= 100, where each family's shift is proportional to ||Δc||_F; the per-unit columns are the same at every level.
-Every tabled W2 is more than 50 float32 floors of its family.
-Figure only: above ||Δc||_F ~ 100 the response turns nonlinear; the clip to [-1, 1] shortens ||Δo|| for contrast from 499, brightness from 1.01e+03, zoom from 1.95e+03, saturation from 1.96e+03. At the smallest sizes the shift is 5-16x its float32 floor (the wiggles there).
-Synthetic context directions (c' = c + t u, ||u||_F = 1 on the valid tokens, no image): random (isotropic Gaussian) directions have plateau gains 2.06-6.09 x1e-4, against the image families' 2.33-6.14. † The worst direction (top eigenvector of E[A^T A], A the linearized context -> executed-action map) has gain 5819 x1e-4 over 0.1 <= ||Δc||_F <= 1, 948-2495x the image families; beyond that its shift saturates (W2 = 0.63 at ||Δc||_F = 1.09, already above the clean-vs-clean unpaired W2).

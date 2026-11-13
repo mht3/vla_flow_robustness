@@ -1,63 +1,187 @@
-# Robustness Margins for Local Visual Perturbations in Vision–Language–Action Policies with Flow Matching
+# Robustness Margins for Flow-Matching VLA Policies
 
-Under review at ICLR 2027. Paper: [`paper/iclr_paper.pdf`](paper/iclr_paper.pdf)
+Official code for **Robustness Margins for Local Visual Perturbations in
+Vision–Language–Action Policies with Flow Matching** (under review at ICLR 2027).
+[Read the paper](paper/VLA_Robustness_Margins_ICLR_2027.pdf).
 
-## Abstract
+Given one observation and a visual perturbation, calculate the numerical
+Wasserstein-2 bound (Theorem 1) and clean-action retention estimates (Theorem 2
+and Corollary 1). The interactive LIBERO viewer lets you explore perturbations.
 
-Vision-language-action (VLA) policies often remain effective under visual disturbances such as changes in lighting,
-but it is not well understood why their behavior is insensitive to some perturbations and highly sensitive to others.
-As a first step toward understanding this robustness, we study a more local question: given a fixed observation and a
-perturbation to its visual conditioning, how much can the distribution of executed action chunks change? We formulate
-this question probabilistically and derive a local bound on the shift of the action distribution under small
-perturbations. The bound depends on the magnitude and direction of the input perturbation together with the
-sensitivity of the policy's flow to its conditioning variable, characterized through the Jacobian. This provides a way
-to relate perturbations in observation space to changes in the distribution of sampled actions without making
-assumptions about downstream task success. We empirically study this relationship in LIBERO using several classes of
-visual perturbations and compare the predicted sensitivity with the observed shifts in action distributions. Our
-results provide an initial framework for analyzing VLA robustness through the geometry of how conditioning
-perturbations propagate through the generative action policy.
+## Setup
 
-![Visual perturbations on LIBERO](assets/fig1_perturbations.png)
-*Visual perturbations on LIBERO at context-displacement magnitudes ‖Δc‖_F = 250 and 500.*
-
-![Wasserstein-2 bound](assets/fig2_w2_bound.png)
-*Measured action-distribution shift and the Theorem 1 bound across perturbation magnitudes (black bowl task).*
-
-![Probabilistic action retention](assets/fig4_retention.png)
-*Clean and perturbed actions on the leading principal components under a brightness perturbation.*
-
-## File structure
-
-```
-src/vla_flow_robustness/
-  models/            pi0.5 loading, context, flow sampler, Jacobians
-  perturbations/     image and patch perturbations
-  sim/               LIBERO environment
-  robustness_bound/  W2 bound and clean-action regions
-  frame_analysis/    measurements at a saved frame
-  plotting/          paper figures
-  gui/               interactive viewer
-  scripts/           experiment runners
-tests/
-tables/              paper tables
-paper/               paper PDF
-reproduce.sh         regenerate results and figures
-```
-
-## Environment setup
-
-Python 3.12 and a CUDA GPU (about 10 GB in bfloat16, 20 GB in float32).
+From the repository root:
 
 ```bash
-conda create -n vla_flow python=3.12 && conda activate vla_flow
-# RTX 50xx (sm_120) needs the cu128 wheels; torchcodec 0.3.0 matches torch 2.7
-pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cu128
-pip install -e ".[dev]"
-conda install -c conda-forge "ffmpeg=7"   # torchcodec needs the FFmpeg shared libraries
-pip uninstall -y opencv-python            # headless rendering
-pip install --force-reinstall --no-deps "opencv-python-headless>=4.9,<4.14"
-python -m vla_flow_robustness.scripts.setup_libero --download-assets
+conda env create -f environment.yml
+conda activate vla_flow
+python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cu128
+python -m pip install -e '.[dev]'
 ```
 
-pi0.5 uses the gated PaliGemma tokenizer (`google/paligemma-3b-pt-224`): accept the Gemma license on its Hugging Face
-page, then run `hf auth login`.
+GUI dependencies are optional (see below).
+
+## Pretrained models and datasets
+
+We use the LeRobot conversions of π0.5:
+
+| Evaluation | Hugging Face checkpoint | Dataset |
+|---|---|---|
+| LIBERO | [lerobot/pi05_libero_finetuned](https://huggingface.co/lerobot/pi05_libero_finetuned) (now redirects to `_v044`) | [LIBERO benchmark](https://github.com/Lifelong-Robot-Learning/LIBERO), [LeRobot dataset](https://huggingface.co/datasets/HuggingFaceVLA/libero) |
+| DROID | [lerobot/pi05_droid](https://huggingface.co/lerobot/pi05_droid) | [DROID](https://droid-dataset.github.io/), [data and download instructions](https://droid-dataset.github.io/droid/the-droid-dataset.html) |
+
+Accept the license for the [PaliGemma tokenizer](https://huggingface.co/google/paligemma-3b-pt-224),
+then authenticate and download either checkpoint. These pinned revisions retain
+the checkpoint layouts used here; the DROID download includes its tokenizer and
+normalization statistics.
+
+```bash
+hf auth login
+hf download lerobot/pi05_libero_finetuned_v044 \
+  --revision 7152f13e34c6c115d808aea0e5d08aca74eac14b --local-dir models/pi05_libero
+hf download lerobot/pi05_droid \
+  --revision 72824c0a93f00ce5bb8bedb7feb58953ba1da364 --local-dir models/pi05_droid
+```
+
+The full datasets are unnecessary for the included examples. To obtain more
+LIBERO observations, use `hf download HuggingFaceVLA/libero --repo-type dataset
+--local-dir data/libero`. DROID's official download guide also provides a
+100-episode sample (`gs://gresearch/robotics/droid_100`).
+
+## Analyze a frame
+
+The included examples are the black-bowl and cream-cheese LIBERO observations
+and the DROID towel observation from the paper. Start with:
+
+```bash
+vla-analyze --checkpoint models/pi05_libero \
+  --frame examples/spatial_t0_step20.npz --profile libero_spatial \
+  --perturbation brightness --strength 0.1 --output results/black_bowl
+```
+
+`python -m vla_flow_robustness` is equivalent to `vla-analyze`. The default
+perturbation is a 10% brightness gain on the wrist camera. To compare a specific
+pair of observations, replace the perturbation options with
+`--perturbed-frame path/to/perturbed.npz`. State and instruction must match.
+
+```bash
+# Add the paper's five-PC, 95%-coverage action-retention calculation.
+vla-analyze --checkpoint models/pi05_libero \
+  --frame examples/object_t1_step10.npz --profile libero_object \
+  --perturbation brightness --strength 0.1 --retention --output results/cream_cheese
+
+# Blur the DROID towel patch: sigma 3.22 pixels, a 28 x 28 region.
+vla-analyze --checkpoint models/pi05_droid \
+  --frame examples/droid_towel.npz --profile droid \
+  --perturbation blur --strength 3.22 --patch 90 82 28 28 --output results/droid
+```
+
+`--camera image` selects the exterior camera. `--patch TOP LEFT HEIGHT WIDTH`
+uses coordinates in the **224 × 224 preprocessed image**, without display
+mirroring; omit it for the whole camera. Supported operators are brightness,
+contrast, saturation (additive gains), noise (pre-clipping L2 magnitude in
+model pixels), blur (sigma in pixels), and warp (swirl angle in radians).
+
+Each run writes `summary.json` with the bound, first-order and nonlinear terms,
+translation-adjusted residual budget, empirical W2, paired RMS, numerical settings,
+and input hashes. `samples.npz` contains action samples, initial noise, first-order
+responses, tube radii, operator norms, curvature estimates, and the model images.
+With `--retention`, it also saves the independent fitting/calibration/evaluation
+clouds and reports both retention estimates and observed coverage. Use a new
+output directory for each run.
+
+### Your own input
+
+Save an NPZ with these four keys; no pickled objects or simulator state is needed:
+
+```python
+import numpy as np
+
+np.savez_compressed(
+    "frame.npz",
+    image=exterior_rgb,        # uint8 [H, W, 3], RGB
+    wrist_image=wrist_rgb,     # uint8 [H, W, 3], RGB
+    state=robot_state,         # float32 [8], raw checkpoint state coordinates
+    instruction=np.array("pick up the bowl"),  # scalar Unicode string
+)
+```
+
+For LIBERO, `state` is end-effector position (3), axis-angle orientation (3),
+and the two gripper joint positions (2). Supply camera images in LeRobot's
+orientation: its LIBERO environment processor flips both raw simulator image
+axes. The included examples already use that orientation. The checkpoint's
+preprocessor handles normalization and state tokenization.
+
+For DROID, `state` is seven joint positions followed by gripper position;
+`image` is `exterior_image_1_left` and `wrist_image` is `wrist_image_left`.
+The adapter uses the checkpoint's quantile statistics, SentencePiece tokenizer,
+and uint8 resize/padding order from the paper's DROID analysis. The included
+DROID example preserves the paper's already-resized 224 × 224 pixels. Actions are
+measured in **normalized checkpoint coordinates**, before postprocessing.
+
+## Numerical defaults
+
+All presets use float32 and 10 Euler steps. These are the paper's main-study
+budgets (Appendices A.2–A.4), with seed 0 for action noise and search directions.
+
+| Preset | Selected actions | Power iterations | Boundary directions | Interpolation points | First-order / curvature / empirical draws |
+|---|---|---:|---:|---:|---:|
+| `libero_spatial` | 10 steps × 7 coordinates | 10 | 6 | 7 | 128 / 8 / 512 |
+| `libero_object` | 10 steps × 7 coordinates | 10 | 4 | 5 | 128 / 8 / 512 |
+| `droid` | 15 steps × 8 coordinates | 100 | 6 | 7 | 8 / 8 / 8 |
+
+
+Retention defaults to three independent sets of 2048 clean samples: PCA/KDE
+fitting, density-threshold calibration, and evaluation. It uses
+`scipy.stats.gaussian_kde` with Scott's bandwidth, five principal components,
+95% coverage, and the analytic KDE margin lower bound from Appendix A.4.
+Corollary 1 translates the clean evaluation samples by the mean predicted
+response and uses the centered-response residual budget. Retention seeds are
+1001, 1002, and 1003 plus `--noise-seed`.
+
+Override budgets with `--power-iterations`, `--directions`,
+`--interpolation-points`, `--first-order-draws`, `--curvature-draws`,
+`--empirical-draws`, or `--retention-draws`. `--batch-size` defaults to 8;
+changing batching can slightly change float32 results. `--help` lists all options.
+
+## Interactive GUI
+
+```bash
+python -m pip install -e '.[gui]'
+python -m vla_flow_robustness.gui.setup --download-assets
+vla-gui --checkpoint models/pi05_libero --open
+```
+
+Open `http://127.0.0.1:8088`. Run/pause a LIBERO rollout, change image effects,
+camera pose, or scene objects, and select **Measure this frame** to compare
+camera inputs, action distributions, and velocity fields. The viewer uses the
+checkpoint's inference dtype by default; add `--dtype float32` for analysis.
+The GUI is for LIBERO; offline frame analysis supports both LIBERO and DROID.
+
+## Code and checks
+
+```text
+src/vla_flow_robustness/
+  bound.py         first-order response, tube recursion, Theorem 1
+  numerics.py      reusable power iteration and directional Hessians
+  retention.py     SciPy KDE region, margin, Theorem 2 / Corollary 1
+  transport.py     empirical action-distribution distances
+  frames.py        portable frame input
+  cli.py           frame-analysis command
+  models/          pi0.5 context, flow, and preprocessing adapters
+  perturbations/   image effects and camera transforms
+  gui/, sim/       optional interactive LIBERO viewer
+examples/          three observations from the paper
+paper/             paper PDF
+```
+
+```bash
+python -m pytest tests/test_*.py -q
+python -m ruff check src tests
+# With GUI dependencies installed:
+python -m pytest -q
+```
+
+Tests compare operator norms against SVD, derivatives and bounds against analytic
+flows, retention against a transport linear program, and exercise frame inputs
+and GUI measurements.

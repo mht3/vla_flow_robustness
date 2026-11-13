@@ -13,10 +13,10 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from ...frame_analysis.clouds import image_change, solve
-from ...frame_analysis.fields import field_at
-from ...robustness_bound.geometry import exec_plane_box
-from ...robustness_bound.transport import ACTION_DIM, N_EXEC, executed
+from ...transport import ACTION_DIM, N_EXEC, executed
+from .clouds import image_change, solve
+from .fields import field_at
+from .geometry import exec_plane_box
 
 NOISE_SEED, BASELINE_SEED = 0, 1
 BATCH = 32

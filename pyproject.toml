@@ -4,40 +4,27 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vla_flow_robustness"
-version = "0.1.0"
-description = "Robustness bound on VLA models with flow matching."
+version = "0.2.0"
+description = "Numerical robustness margins and action retention for flow-matching VLA policies."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
-
 dependencies = [
-    "torch==2.7.*",
-    "torchvision==0.22.*",
-    "transformers>=5.5,<5.6",
-    "huggingface_hub",
-    "numpy>=2.0,<2.3",
-    "lerobot[pi,dataset,training,libero]==0.6.1",
-    "torchcodec==0.3.0",
-    "mujoco>=3.6,<3.9",
-    "opencv-python-headless>=4.9,<4.14",
-    "pillow",
-    "matplotlib",
-    "viser>=1.1",
-    "mjviser>=0.0.14",
-    "trimesh>=4.8.3",
-    "scipy",
-    "pyyaml",
+    "numpy>=2.0,<2.3", "scipy>=1.14,<2", "torch==2.7.*", "torchvision==0.22.*",
+    "lerobot[pi]==0.6.1", "transformers>=5.5,<5.6", "huggingface_hub", "sentencepiece>=0.2,<0.3",
 ]
 
 [project.optional-dependencies]
-dev = [
-    "playwright",
-    "pytest",
-    "pytest-cov",
-    "ruff",
-    "datasets",
-    "ipykernel",
+gui = [
+    "lerobot[libero]==0.6.1", "torchcodec==0.3.0", "mujoco>=3.6,<3.9",
+    "viser>=1.1,<2", "mjviser>=0.0.14,<0.1", "trimesh>=4.8.3,<5",
+    "matplotlib>=3.9,<4", "pyyaml", "pillow", "opencv-python-headless>=4.9,<4.14",
 ]
+dev = ["pytest>=8", "ruff"]
+
+[project.scripts]
+vla-analyze = "vla_flow_robustness.cli:main"
+vla-gui = "vla_flow_robustness.gui.__main__:main"
 
 [project.urls]
 Repository = "https://github.com/mht3/vla_flow_robustness"
@@ -46,21 +33,15 @@ Repository = "https://github.com/mht3/vla_flow_robustness"
 where = ["src"]
 include = ["vla_flow_robustness*"]
 
-[tool.setuptools.package-data]
-"vla_flow_robustness.frame_analysis" = ["frames/*.npz"]
-
 [tool.ruff]
 line-length = 120
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP"]
-ignore = ["E501", "E741"]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = [
-    "gpu: requires a CUDA device and the pi0.5 weights in models/",
-    "sim: requires the LIBERO simulator (hf-libero, robosuite, MuJoCo/EGL)",
-    "slow: takes more than a few seconds",
-]
+pythonpath = ["src"]
+markers = ["gpu: requires CUDA and local pi0.5 weights", "gui: optional simulator/viewer dependencies"]

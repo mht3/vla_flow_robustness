@@ -26,7 +26,7 @@ class SceneConfig:
     """Everything that changes the simulator rather than the sensor. Defaults are the paper's object frame."""
 
     suite: str = "libero_object"
-    task_id: int = 5
+    task_id: int = 1
     seed: int = 1000
     #: LIBERO's initial layout (0-49); a reset otherwise advances to the next one.
     init_state: int = 0
