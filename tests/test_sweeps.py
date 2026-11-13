@@ -51,3 +51,27 @@ def test_result_bundle_uses_measured_displacement_and_preserves_data(tmp_path):
     assert [float(r["context_displacement"]) for r in rows] == [24.99, 50.01]
     assert (tmp_path / "bound_vs_delta_c.png").read_bytes().startswith(b"\x89PNG")
     assert (tmp_path / "perturbations.png").read_bytes().startswith(b"\x89PNG")
+
+
+@pytest.mark.parametrize("changed_camera", [0, 1])
+def test_supplied_frame_previews_include_each_camera(tmp_path, changed_camera):
+    from PIL import Image
+
+    from vla_flow_robustness.results import rgb
+
+    clean = np.zeros((3, 3, 8, 8), dtype=np.float32)
+    changed = clean.copy()
+    changed[changed_camera] = 0.5
+    report = dict(perturbation=dict(frame="perturbed.npz", cameras=["image", "wrist_image"]))
+    output = tmp_path / "result"
+    save_result(output, report, dict(model_images=clean, perturbed_model_images=changed))
+    for camera, name in enumerate(("image", "wrist_image")):
+        with Image.open(output / f"perturbed_{name}.png") as image:
+            np.testing.assert_array_equal(np.asarray(image), rgb(changed[camera]))
+        with Image.open(output / f"comparison_{name}.png") as image:
+            np.testing.assert_array_equal(np.asarray(image), np.concatenate([rgb(clean[camera]), rgb(changed[camera])], axis=1))
+    with Image.open(output / "comparison.png") as image:
+        grid = np.asarray(image)
+    expected = np.concatenate([np.concatenate([rgb(clean[i]), rgb(changed[i])], axis=1) for i in (0, 1)])
+    np.testing.assert_array_equal(grid, expected)
+    assert not np.array_equal(grid[:, :8], grid[:, 8:])

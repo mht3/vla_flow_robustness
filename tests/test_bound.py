@@ -108,3 +108,51 @@ def test_paper_presets_and_invalid_budgets():
     assert (droid.action_steps, droid.action_dim, droid.power_iterations) == (15, 8, 100)
     with pytest.raises(ValueError):
         Settings(curvature_draws=129)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_cache_preserves_every_bound_output_and_reuses_clean_work(dtype):
+    from unittest.mock import patch
+
+    from vla_flow_robustness import bound
+    from vla_flow_robustness.bound import CleanCache
+
+    policy = ToyPolicy(0.4)
+    c = Context((torch.full((1, 1, 1), 0.3, dtype=dtype),))
+    noise = torch.randn(7, 2, 2, dtype=dtype, generator=torch.Generator().manual_seed(9))
+    settings = config()
+    changes = [(torch.full_like(c.tensors[0], size),) for size in (0.1, 0.2, 0.)]
+    expected = [estimate_bound(policy, c, dc, noise, settings) for dc in changes]
+    cache = CleanCache(policy, c, noise, settings)
+    with patch.object(policy, "sample", wraps=policy.sample) as samples, \
+            patch.object(bound, "operator_norms", wraps=bound.operator_norms) as norms:
+        for dc, reference in zip(changes, expected, strict=True):
+            actual = estimate_bound(policy, c, dc, noise, settings, clean_cache=cache)
+            for key in reference:
+                np.testing.assert_array_equal(actual[key], reference[key], err_msg=key)
+            # Seven draws, batches of two, split at the third curvature draw.
+            assert samples.call_count == 5
+            assert norms.call_count == 2
+
+
+@pytest.mark.parametrize("changed", ["policy", "context", "noise", "settings", "dtype"])
+def test_cache_rejects_different_inputs(changed):
+    from vla_flow_robustness.bound import CleanCache
+
+    policy = ToyPolicy(0.4)
+    c = Context((torch.ones(1, 1, 1),))
+    noise = torch.ones(7, 2, 2)
+    settings = config()
+    cache = CleanCache(policy, c, noise, settings)
+    if changed == "policy":
+        policy = ToyPolicy(0.2)
+    elif changed == "context":
+        c = Context((c.tensors[0] + 1,))
+    elif changed == "noise":
+        noise.add_(1)  # In-place edits must not silently change the cache's noise snapshot.
+    elif changed == "settings":
+        settings = replace(settings, batch_size=4)
+    else:
+        noise = noise.double()
+    with pytest.raises(ValueError, match="CleanCache"):
+        estimate_bound(policy, c, (c.tensors[0] * 0.1,), noise, settings, clean_cache=cache)

@@ -25,12 +25,21 @@ def save_result(path, report, arrays, clean_rgb=None, perturbed_rgb=None):
     np.savez_compressed(path / "samples.npz", **arrays)
     (path / "summary.json").write_text(summary)
     if clean_rgb is None:
-        camera = ("image", "wrist_image").index(report["perturbation"]["camera"])
-        clean_rgb = rgb(arrays["model_images"][camera])
-        perturbed_rgb = rgb(arrays["perturbed_model_images"][camera])
-    Image.fromarray(clean_rgb).save(path / "clean.png")
-    Image.fromarray(perturbed_rgb).save(path / "perturbed.png")
-    Image.fromarray(np.concatenate([clean_rgb, perturbed_rgb], axis=1)).save(path / "comparison.png")
+        cameras = report["perturbation"].get("cameras") or [report["perturbation"]["camera"]]
+        views = []
+        for name in cameras:
+            camera = ("image", "wrist_image").index(name)
+            views.append((f"_{name}" if len(cameras) > 1 else "",
+                          rgb(arrays["model_images"][camera]), rgb(arrays["perturbed_model_images"][camera])))
+        if len(views) > 1:
+            # Combined previews stack cameras in the order recorded in summary.json.
+            views.append(("", np.concatenate([v[1] for v in views]), np.concatenate([v[2] for v in views])))
+    else:
+        views = [("", clean_rgb, perturbed_rgb)]
+    for suffix, clean, perturbed in views:
+        Image.fromarray(clean).save(path / f"clean{suffix}.png")
+        Image.fromarray(perturbed).save(path / f"perturbed{suffix}.png")
+        Image.fromarray(np.concatenate([clean, perturbed], axis=1)).save(path / f"comparison{suffix}.png")
 
 
 def save_sweep(path, entries, *, previews=True):

@@ -84,7 +84,7 @@ def main(argv=None):
     from torch.nn.attention import SDPBackend, sdpa_kernel
     from tqdm.auto import tqdm
 
-    from .bound import estimate_bound, sample_actions
+    from .bound import CleanCache, estimate_bound, sample_actions
     from .models import exact_numerics, load_policy
     from .perturbations.patch_ops import apply_patch_op
     from .results import save_result, save_sweep
@@ -128,6 +128,7 @@ def main(argv=None):
         action_region = ActionRegion.fit(clouds[0], clouds[1], components=args.components)
     operators = args.perturbation or ["brightness"]
     sweeping = args.delta_c is not None or len(operators) > 1
+    clean_cache = CleanCache(policy, context, noise, settings)
     all_entries = []
     for operator in operators:
         output = args.output / operator if len(operators) > 1 else args.output
@@ -155,12 +156,13 @@ def main(argv=None):
                     bar.set_description(f"{operator}: target Δc={target:g}")
                     strength = match_strength(measure, target, args.max_strength or MAX_STRENGTH[operator])
                 perturbed, context_prime, dc, context_norm = observe_strength(strength)
-                result = estimate_bound(policy, context, dc, noise, settings, progress=bar.set_postfix_str)
+                result = estimate_bound(policy, context, dc, noise, settings, progress=bar.set_postfix_str,
+                                        clean_cache=clean_cache)
                 bar.set_postfix_str("sampling perturbed actions")
                 changed = sample_actions(policy, context_prime, noise[:settings.empirical_draws], settings)
                 report = {**metadata, "target_delta_c": target, "context_displacement": context_norm,
                           "perturbation": ({"frame": str(args.perturbed_frame.resolve()), "sha256": other_hash,
-                                            "camera": args.camera} if other else
+                                            "cameras": ["image", "wrist_image"]} if other else
                                            {"operator": operator, "strength": strength, "camera": args.camera,
                                             "patch": args.patch, "seed": settings.direction_seed}),
                           **{k: result[k] for k in ("bound", "first_order", "nonlinear", "residual_bound")},
@@ -168,7 +170,9 @@ def main(argv=None):
                 arrays = {k: v for k, v in result.items() if isinstance(v, np.ndarray)}
                 arrays.update(clean_actions=clean, perturbed_actions=changed, initial_noise=noise.cpu().numpy(),
                               model_images=torch.cat(obs.images).cpu().numpy(),
-                              perturbed_model_images=torch.cat(perturbed.images).cpu().numpy(), patch_mask=patch)
+                              perturbed_model_images=torch.cat(perturbed.images).cpu().numpy())
+                if not other:
+                    arrays["patch_mask"] = patch
                 if args.retention:
                     bar.set_postfix_str("evaluating action retention")
                     perturbed_eval = sample_actions(policy, context_prime,

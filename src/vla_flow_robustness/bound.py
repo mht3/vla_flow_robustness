@@ -152,13 +152,49 @@ def tube_curvature(policy, context, trajectory, predicted, dc, a, settings, prog
     return torch.stack(curvature), torch.stack(radii)
 
 
+class CleanCache:
+    """Clean trajectories and norms shared by one fixed-policy, fixed-context sweep.
+
+    Only small trajectory/norm tensors are retained, never replicated VLM contexts.
+    Create a new cache if model weights or context tensors are modified in place.
+    """
+
+    def __init__(self, policy, context, noise, settings):
+        self.policy, self.context, self.settings = policy, context, settings
+        self.noise = noise[:settings.first_order_draws].detach().clone()
+        self.batches = {}
+
+    def validate(self, policy, context, noise, settings):
+        if (policy is not self.policy or context is not self.context or settings != self.settings
+                or noise.dtype != self.noise.dtype or noise.device != self.noise.device
+                or not torch.equal(noise[:settings.first_order_draws], self.noise)):
+            raise ValueError("CleanCache requires the same policy, context, settings, and initial noise")
+
+    @torch.no_grad()
+    def batch(self, start, stop, progress=None):
+        key = (start, stop)
+        if key not in self.batches:
+            c = self.context.replicate(stop - start)
+            z = self.policy.sample(c, self.noise[start:stop])[0]
+            a = tau = None
+            if start < self.settings.curvature_draws:
+                if progress:
+                    progress(f"operator norms: draws {start + 1}–{stop}")
+                a, tau = operator_norms(LinearizedFlow(self.policy, c, z), self.settings, progress)
+            self.batches[key] = z, a, tau
+        elif progress:
+            progress(f"reusing clean trajectories and norms: draws {start + 1}–{stop}")
+        return self.batches[key]
+
+
 @torch.no_grad()
-def estimate_bound(policy, context, dc, noise, settings=None, progress=None):
+def estimate_bound(policy, context, dc, noise, settings=None, progress=None, *, clean_cache=None):
     """Return B, its two terms, translation m, residual budget b, and diagnostics.
 
     `context` and `dc` have batch size one; `noise` supplies at least
     first_order_draws fixed Gaussian samples. Output actions are normalized
     checkpoint coordinates selected by S, with no postprocessing/denormalization.
+    Pass a CleanCache to reuse clean trajectories and norms across perturbations.
     """
     settings = Settings() if settings is None else settings
     if policy.N != settings.flow_steps:
@@ -169,6 +205,8 @@ def estimate_bound(policy, context, dc, noise, settings=None, progress=None):
         raise ValueError("Executed-action selection exceeds the model's output shape")
     if any(not torch.isfinite(t).all() for t in (noise, *dc)):
         raise ValueError("Noise and context displacement must be finite")
+    clean_cache = CleanCache(policy, context, noise, settings) if clean_cache is None else clean_cache
+    clean_cache.validate(policy, context, noise, settings)
     responses, ms, rs, gains, propagation = [], [], [], [], []
     with sdpa_kernel(SDPBackend.MATH):
         cuts = sorted({*range(0, settings.first_order_draws, settings.batch_size),
@@ -176,13 +214,10 @@ def estimate_bound(policy, context, dc, noise, settings=None, progress=None):
         for start, stop in zip(cuts[:-1], cuts[1:], strict=True):
             c = context.replicate(stop - start)
             w = tuple(t.expand(stop - start, *t.shape[1:]) for t in dc)
-            z = policy.sample(c, noise[start:stop])[0]
+            z, a, tau = clean_cache.batch(start, stop, progress)
             predicted = first_order(policy, c, z, w)
             responses.append(settings.select(predicted[-1]).flatten(1).cpu().numpy())
             if start < settings.curvature_draws:
-                if progress:
-                    progress(f"operator norms: draws {start + 1}–{stop}")
-                a, tau = operator_norms(LinearizedFlow(policy, c, z), settings, progress)
                 m, r = tube_curvature(policy, c, z, predicted, w, a, settings, progress)
                 ms.append(m.cpu().numpy())
                 rs.append(r.cpu().numpy())

@@ -1,3 +1,6 @@
+import json
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 
@@ -45,8 +48,8 @@ def test_cli_rejects_invalid_sweeps_before_loading_model(tmp_path, options):
     assert error.value.code == 2
 
 
-def test_cli_sweep_reuses_clean_samples_and_saves_retention(tmp_path, monkeypatch, capsys):
-    import json
+@pytest.fixture
+def cli_model(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     import torch
@@ -63,21 +66,33 @@ def test_cli_sweep_reuses_clean_samples_and_saves_retention(tmp_path, monkeypatc
             pass
 
         def context(self, obs):
-            value = obs.images[1].mean().reshape(1, 1, 1, 1)
+            value = sum(image.mean() for image in obs.images).reshape(1, 1, 1, 1)
             return Context([(value, value, None)], torch.ones(1, 1, dtype=torch.bool))
 
         def velocity(self, c, z, k):
             return z - c.tensors[0].reshape(-1, 1, 1).square()
 
     path = tmp_path / "frame.npz"
-    write_frame(path)
+    write_frame(path, image=np.full((32, 40, 3), 128, dtype=np.uint8),
+                wrist_image=np.full((40, 32, 3), 128, dtype=np.uint8))
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
     (checkpoint / "config.json").write_text("{}")
-    pixels = torch.zeros(1, 3, 224, 224)
-    obs = Obs((pixels, pixels), (torch.tensor([True]),) * 2, torch.zeros(1, 1), torch.ones(1, 1))
-    monkeypatch.setattr(models, "load_policy", lambda *a, **kw: TinyPolicy())
-    monkeypatch.setattr(Frame, "observe", lambda *a: obs)
+
+    def observe(frame, *args):
+        images = tuple(torch.nn.functional.interpolate(
+            torch.from_numpy(x).permute(2, 0, 1)[None].float() / 127.5 - 1, size=(224, 224), mode="nearest")
+            for x in (frame.image, frame.wrist_image))
+        return Obs(images, (torch.tensor([True]),) * 2, torch.zeros(1, 1), torch.ones(1, 1))
+
+    policy = TinyPolicy()
+    monkeypatch.setattr(models, "load_policy", lambda *a, **kw: policy)
+    monkeypatch.setattr(Frame, "observe", observe)
+    return path, checkpoint, policy
+
+
+def test_cli_sweep_reuses_clean_samples_and_saves_retention(tmp_path, cli_model, capsys):
+    path, checkpoint, _ = cli_model
     output = tmp_path / "sweep"
     assert main(["--checkpoint", str(checkpoint), "--frame", str(path), "--device", "cpu",
                  "--delta-c", "0.025", "0.05", "--first-order-draws", "2", "--curvature-draws", "2",
@@ -99,3 +114,42 @@ def test_cli_sweep_reuses_clean_samples_and_saves_retention(tmp_path, monkeypatc
     for key in clouds[0]:
         np.testing.assert_array_equal(clouds[0][key], clouds[1][key])
     assert "brightness" in capsys.readouterr().err
+
+
+def test_supplied_frame_cli_saves_the_changed_exterior_view(tmp_path, cli_model):
+    from PIL import Image
+
+    path, checkpoint, _ = cli_model
+    clean = Frame.load(path)
+    changed = tmp_path / "perturbed.npz"
+    write_frame(changed, image=np.full_like(clean.image, 192), wrist_image=clean.wrist_image)
+    output = tmp_path / "comparison"
+    assert main(["--checkpoint", str(checkpoint), "--frame", str(path), "--perturbed-frame", str(changed),
+                 "--device", "cpu", "--first-order-draws", "1", "--curvature-draws", "1",
+                 "--empirical-draws", "2", "--power-iterations", "1", "--directions", "2",
+                 "--interpolation-points", "2", "--output", str(output)]) == 0
+    report = json.loads((output / "summary.json").read_text())
+    assert report["perturbation"]["cameras"] == ["image", "wrist_image"]
+    assert report["context_displacement"] > 0
+    with Image.open(output / "comparison_image.png") as image:
+        grid = np.asarray(image)
+        assert not np.array_equal(grid[:, :224], grid[:, 224:])
+    with Image.open(output / "comparison_wrist_image.png") as image:
+        grid = np.asarray(image)
+        np.testing.assert_array_equal(grid[:, :224], grid[:, 224:])
+
+
+def test_cli_shares_clean_cache_across_operators(tmp_path, cli_model):
+    from vla_flow_robustness import bound
+
+    path, checkpoint, policy = cli_model
+    output = tmp_path / "operators"
+    with patch.object(policy, "sample", wraps=policy.sample) as samples, \
+            patch.object(bound, "operator_norms", wraps=bound.operator_norms) as norms:
+        assert main(["--checkpoint", str(checkpoint), "--frame", str(path), "--device", "cpu",
+                     "--perturbation", "brightness", "contrast", "--strength", "0.1",
+                     "--first-order-draws", "1", "--curvature-draws", "1", "--empirical-draws", "2",
+                     "--power-iterations", "1", "--directions", "2", "--interpolation-points", "2",
+                     "--output", str(output)]) == 0
+        assert samples.call_count == norms.call_count == 1
+    assert len(json.loads((output / "sweep.json").read_text())) == 2
