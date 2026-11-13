@@ -584,14 +584,14 @@ class App:
                 progress.status(f"loading {self.options.config} ...")
                 missing = self._apply_config_file(self.options.config, progress)
             progress.status(f"loading {self.options.checkpoint_label} ...")
-            self.policy = load_policy(self.options.checkpoint, dtype=self.options.dtype)
+            self.policy = load_policy(self.options.checkpoint)
             return missing
 
         def done(missing):
             # --config may have switched the task after the viewport was built for the default one.
             self._after_rebuild()
             cfg = self.policy.config
-            self.shell.set_subtitle(f"{self.options.checkpoint_label} ({self.options.dtype or 'checkpoint dtype'}), "
+            self.shell.set_subtitle(f"{self.options.checkpoint_label} (float32), "
                                     f"n_action_steps={cfg.n_action_steps} of chunk_size={cfg.chunk_size}, "
                                     f"N={self.policy.N} flow steps")
             if missing:

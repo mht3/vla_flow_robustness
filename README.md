@@ -114,28 +114,6 @@ vla-analyze --checkpoint models/pi05_droid \
   --delta-c 25 50 100 150 250 375 500 --output results/droid/patch_sweep
 ```
 
-Each perturbation has a tqdm bar showing completed levels and the current
-calibration/bound stage. All levels share the same action noise and perturbation
-seed. Strength is calibrated to within 0.2% of the requested norm; the saved
-results and plots use the **measured** norm. If a target cannot be reached, the
-command reports it and keeps completed levels. `--max-strength` overrides the
-operator's search limit. Add `--retention` to evaluate retention at every level;
-the three independent clean clouds are reused across the sweep.
-
-Results live under three gitignored folders: `results/black_bowl/`,
-`results/cream_cheese/`, and `results/droid/`. Use a new subfolder for each run.
-For a sweep, each operator gets `sweep.csv`, `sweep.json`,
-`bound_vs_delta_c.png` / `.svg`, and a `perturbations.png` contact sheet.
-Each `dc_<level>/` contains `summary.json`, `samples.npz`, `clean.png`,
-`perturbed.png`, and `comparison.png`. With one operator, its files go directly
-in the output folder. PNGs are display previews; NPZ files preserve numerical
-precision. New previews use the model-image orientation.
-
-The local `paper_sweep/` subfolders contain recovered paper runs for these
-three observations, with source paths and numerical settings in `provenance.json`.
-These generated files are not distributed through Git; the commands above
-produce new sweeps after downloading the models.
-
 ### Your own input
 
 Save an NPZ with these four keys; no pickled objects or simulator state is needed:
@@ -200,9 +178,7 @@ vla-gui --checkpoint models/pi05_libero --open
 
 Open `http://127.0.0.1:8088`. Run/pause a LIBERO rollout, change image effects,
 camera pose, or scene objects, and select **Measure this frame** to compare
-camera inputs, action distributions, and velocity fields. The viewer uses the
-checkpoint's inference dtype by default; add `--dtype float32` for analysis.
-The GUI is for LIBERO; offline frame analysis supports both LIBERO and DROID.
+camera inputs, action distributions, and velocity fields. All model inference uses float32.
 
 ## Code and checks
 
@@ -225,7 +201,6 @@ paper/             paper PDF
 
 ```bash
 pytest tests/
-ruff check src tests
 ```
 
 Tests compare operator norms against SVD, derivatives and bounds against analytic
@@ -238,7 +213,7 @@ If you use this code in your research, please cite the software repository:
 
 ```bibtex
 @misc{taylor2026vlaflowrobustness,
-  author       = {Taylor, Matt},
+  author       = {Taylor, Matthew and Yu, Hongzhan and Gao, Sicun},
   title        = {{VLA Flow Robustness}: Code for Robustness Margins for Flow-Matching VLA Policies},
   year         = {2026},
   howpublished = {GitHub repository},

@@ -24,14 +24,15 @@ def exact_numerics():
     torch.use_deterministic_algorithms(True, warn_only=True)
 
 
-def load_policy(checkpoint=DEFAULT_CHECKPOINT, dtype="float32", device="cuda", n_action_steps=10, dataset="libero"):
-    """A frozen Policy with its pre- and postprocessor. dtype None keeps the checkpoint's own (bfloat16 for ours).
+def load_policy(checkpoint=DEFAULT_CHECKPOINT, device="cuda", n_action_steps=10, dataset="libero"):
+    """A frozen float32 Policy with its pre- and postprocessor.
 
     n_action_steps: actions of each 50-step chunk a rollout executes before replanning (10, as in the paper, for every
     checkpoint; lerobot/pi05_libero_finetuned ships 50). It changes rollouts only, never a predicted chunk.
     """
     if dataset not in ("libero", "droid"):
         raise ValueError("dataset must be libero or droid")
+    exact_numerics()
     checkpoint = str(checkpoint)
     cfg = PreTrainedConfig.from_pretrained(checkpoint)
     if cfg.type != "pi05" or cfg.num_inference_steps != 10:
@@ -42,10 +43,9 @@ def load_policy(checkpoint=DEFAULT_CHECKPOINT, dtype="float32", device="cuda", n
     cfg.device = device
     cfg.compile_model = False          # torch.compile would also switch TF32 on globally
     cfg.n_action_steps = n_action_steps
-    if dtype is not None:
-        cfg.dtype = dtype
+    cfg.dtype = "float32"
     policy = get_policy_class(cfg.type).from_pretrained(checkpoint, config=cfg)
-    policy.eval().to(device)
+    policy.eval().to(device=device, dtype=torch.float32)
     if dataset == "droid":
         return Policy(policy, None, None)
     overrides = {"device_processor": {"device": device}}

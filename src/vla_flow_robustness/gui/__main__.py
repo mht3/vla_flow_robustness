@@ -1,7 +1,6 @@
-"""Live view of pi0.5 under input perturbations (GPU only, ~10 GB in bfloat16).
+"""Live view of pi0.5 under input perturbations (float32, CUDA GPU required).
 
-    python -m vla_flow_robustness.gui                    # http://127.0.0.1:8088
-    python -m vla_flow_robustness.gui --dtype float32    # float32 policy, ~19 GB
+    vla-gui    # http://127.0.0.1:8088
 
 It opens on the paper's object frame (LIBERO-object task 1, reset seed 1000, initial state 0). Set "pause at step" to
 10, press Start rollout, set an image effect (e.g. brightness 1.2), press Measure this frame and read the Distribution

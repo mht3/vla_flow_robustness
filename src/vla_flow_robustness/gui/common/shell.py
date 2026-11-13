@@ -52,7 +52,7 @@ class AppShell:
             f"margin-top:1px'>{theme.BADGE}</div>"
             f"<div style='font-size:0.7rem;color:{theme.MUTED};margin-top:6px'>{subtitle}</div>"
             f"<div style='font-size:0.66rem;color:{theme.MUTED};margin-top:4px;font-family:ui-monospace,monospace'>"
-            f"{self.options.checkpoint_label} &nbsp;·&nbsp; {self.options.dtype or 'checkpoint dtype'}</div>"
+            f"{self.options.checkpoint_label} &nbsp;·&nbsp; float32</div>"
         )
 
     def set_subtitle(self, text: str) -> None:
