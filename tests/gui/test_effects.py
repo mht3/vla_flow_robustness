@@ -3,6 +3,8 @@
 import numpy as np
 import pytest
 
+pytest.importorskip("mujoco", reason="Install .[gui] for simulator tests")
+
 from vla_flow_robustness.gui.analysis.camera import camera_angles, camera_quat
 from vla_flow_robustness.gui.analysis.perturb import ImageEffects
 from vla_flow_robustness.perturbations import IDENTITY, IMAGE_KEYS, OPS, apply, quat_about_local_axis

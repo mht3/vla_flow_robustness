@@ -1,6 +1,6 @@
 """Write LIBERO's config file non-interactively, and optionally download its assets.
 
-    python -m vla_flow_robustness.gui.setup [--download-assets]
+    vla-setup-libero [--download-assets]
 """
 
 from __future__ import annotations

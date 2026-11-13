@@ -8,6 +8,12 @@ Given one observation and a visual perturbation, calculate the numerical
 Wasserstein-2 bound (Theorem 1) and clean-action retention estimates (Theorem 2
 and Corollary 1). The interactive LIBERO viewer lets you explore perturbations.
 
+[![Figure 1: shared-noise clean and perturbed flows, the first-order prediction, and the bounding tube.](docs/assets/figure1.png)](paper/VLA_Robustness_Margins_ICLR_2027.pdf#page=2)
+
+**Figure 1.** Clean and perturbed conditioning share the same initial noise.
+The yellow dashed curve gives the first-order prediction; the green tube bounds
+the nonlinear deviation, leading to a bound on the shift in the action distribution.
+
 ## Setup
 
 From the repository root:
@@ -15,11 +21,13 @@ From the repository root:
 ```bash
 conda env create -f environment.yml
 conda activate vla_flow
-python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cu128
-python -m pip install -e '.[dev]'
+pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cu128
+pip install -e '.[dev]'
 ```
 
-GUI dependencies are optional (see below).
+GUI dependencies are optional (see below). With the conda environment activated,
+`pip` and `pytest` use that environment directly; `python -m` is unnecessary.
+The `.` in `pip install -e .` means the current repository and is required.
 
 ## Pretrained models and datasets
 
@@ -56,11 +64,10 @@ and the DROID towel observation from the paper. Start with:
 ```bash
 vla-analyze --checkpoint models/pi05_libero \
   --frame examples/spatial_t0_step20.npz --profile libero_spatial \
-  --perturbation brightness --strength 0.1 --output results/black_bowl
+  --perturbation brightness --strength 0.1 --output results/black_bowl/brightness_run
 ```
 
-`python -m vla_flow_robustness` is equivalent to `vla-analyze`. The default
-perturbation is a 10% brightness gain on the wrist camera. To compare a specific
+The default perturbation is a 10% brightness gain on the wrist camera. To compare a specific
 pair of observations, replace the perturbation options with
 `--perturbed-frame path/to/perturbed.npz`. State and instruction must match.
 
@@ -68,12 +75,12 @@ pair of observations, replace the perturbation options with
 # Add the paper's five-PC, 95%-coverage action-retention calculation.
 vla-analyze --checkpoint models/pi05_libero \
   --frame examples/object_t1_step10.npz --profile libero_object \
-  --perturbation brightness --strength 0.1 --retention --output results/cream_cheese
+  --perturbation brightness --strength 0.1 --retention --output results/cream_cheese/retention_run
 
 # Blur the DROID towel patch: sigma 3.22 pixels, a 28 x 28 region.
 vla-analyze --checkpoint models/pi05_droid \
   --frame examples/droid_towel.npz --profile droid \
-  --perturbation blur --strength 3.22 --patch 90 82 28 28 --output results/droid
+  --perturbation blur --strength 3.22 --patch 90 82 28 28 --output results/droid/blur_run
 ```
 
 `--camera image` selects the exterior camera. `--patch TOP LEFT HEIGHT WIDTH`
@@ -89,6 +96,45 @@ responses, tube radii, operator norms, curvature estimates, and the model images
 With `--retention`, it also saves the independent fitting/calibration/evaluation
 clouds and reports both retention estimates and observed coverage. Use a new
 output directory for each run.
+
+### Sweep context-displacement levels
+
+Pass `--delta-c` instead of `--strength` to calibrate the perturbation to each
+requested **context norm** $\|\Delta c\|_F$ and calculate its bound:
+
+```bash
+vla-analyze --checkpoint models/pi05_libero \
+  --frame examples/spatial_t0_step20.npz --profile libero_spatial \
+  --perturbation brightness contrast --delta-c 25 50 100 150 250 375 500 \
+  --output results/black_bowl/global_sweep
+
+vla-analyze --checkpoint models/pi05_droid \
+  --frame examples/droid_towel.npz --profile droid \
+  --perturbation noise blur saturation warp --patch 90 82 28 28 \
+  --delta-c 25 50 100 150 250 375 500 --output results/droid/patch_sweep
+```
+
+Each perturbation has a tqdm bar showing completed levels and the current
+calibration/bound stage. All levels share the same action noise and perturbation
+seed. Strength is calibrated to within 0.2% of the requested norm; the saved
+results and plots use the **measured** norm. If a target cannot be reached, the
+command reports it and keeps completed levels. `--max-strength` overrides the
+operator's search limit. Add `--retention` to evaluate retention at every level;
+the three independent clean clouds are reused across the sweep.
+
+Results live under three gitignored folders: `results/black_bowl/`,
+`results/cream_cheese/`, and `results/droid/`. Use a new subfolder for each run.
+For a sweep, each operator gets `sweep.csv`, `sweep.json`,
+`bound_vs_delta_c.png` / `.svg`, and a `perturbations.png` contact sheet.
+Each `dc_<level>/` contains `summary.json`, `samples.npz`, `clean.png`,
+`perturbed.png`, and `comparison.png`. With one operator, its files go directly
+in the output folder. PNGs are display previews; NPZ files preserve numerical
+precision. New previews use the model-image orientation.
+
+The local `paper_sweep/` subfolders contain recovered paper runs for these
+three observations, with source paths and numerical settings in `provenance.json`.
+These generated files are not distributed through Git; the commands above
+produce new sweeps after downloading the models.
 
 ### Your own input
 
@@ -147,8 +193,8 @@ changing batching can slightly change float32 results. `--help` lists all option
 ## Interactive GUI
 
 ```bash
-python -m pip install -e '.[gui]'
-python -m vla_flow_robustness.gui.setup --download-assets
+pip install -e '.[gui]'
+vla-setup-libero --download-assets
 vla-gui --checkpoint models/pi05_libero --open
 ```
 
@@ -167,6 +213,8 @@ src/vla_flow_robustness/
   retention.py     SciPy KDE region, margin, Theorem 2 / Corollary 1
   transport.py     empirical action-distribution distances
   frames.py        portable frame input
+  sweeps.py        SciPy calibration of perturbation strength to delta c
+  results.py       data bundles, image previews, and sweep plots
   cli.py           frame-analysis command
   models/          pi0.5 context, flow, and preprocessing adapters
   perturbations/   image effects and camera transforms
@@ -176,12 +224,26 @@ paper/             paper PDF
 ```
 
 ```bash
-python -m pytest tests/test_*.py -q
-python -m ruff check src tests
-# With GUI dependencies installed:
-python -m pytest -q
+pytest tests/
+ruff check src tests
 ```
 
 Tests compare operator norms against SVD, derivatives and bounds against analytic
 flows, retention against a transport linear program, and exercise frame inputs
-and GUI measurements.
+and GUI measurements (simulator tests skip if GUI dependencies are absent).
+
+## Citation
+
+If you use this code in your research, please cite the software repository:
+
+```bibtex
+@misc{taylor2026vlaflowrobustness,
+  author       = {Taylor, Matt},
+  title        = {{VLA Flow Robustness}: Code for Robustness Margins for Flow-Matching VLA Policies},
+  year         = {2026},
+  howpublished = {GitHub repository},
+  url          = {https://github.com/mht3/vla_flow_robustness}
+}
+```
+
+An arXiv citation for the paper will be added when available.

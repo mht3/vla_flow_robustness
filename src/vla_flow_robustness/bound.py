@@ -74,16 +74,21 @@ class LinearizedFlow:
             return torch.func.vjp(lambda z: self.policy.step(self.context, z, k), self.trajectory[k])[1](y)[0]
 
 
-def operator_norms(flow, settings):
+def operator_norms(flow, settings, progress=None):
     """a_k = ||J^z_k|| and tau_l = ||S J^z_(N-1) ... J^z_(l+1)||."""
     z = flow.trajectory
     gen = torch.Generator(device=z.device).manual_seed(settings.noise_seed)
     initial = torch.randn(z[0].shape, device=z.device, dtype=z.dtype, generator=gen)
     a, tau = [], []
     for k in range(flow.policy.N):
+        if progress:
+            progress(f"state operator norm: step {k + 1}/{flow.policy.N}")
         a.append(power_iteration(lambda x, k=k: flow.tangent(k, x),
                                  lambda y, k=k: flow.adjoint(k, y), initial, settings.power_iterations))
     for ell in range(flow.policy.N):
+        if progress:
+            progress(f"propagation operator norm: step {ell + 1}/{flow.policy.N}")
+
         def forward(x, ell=ell):
             for k in range(ell + 1, flow.policy.N):
                 x = flow.tangent(k, x)
@@ -177,7 +182,7 @@ def estimate_bound(policy, context, dc, noise, settings=None, progress=None):
             if start < settings.curvature_draws:
                 if progress:
                     progress(f"operator norms: draws {start + 1}–{stop}")
-                a, tau = operator_norms(LinearizedFlow(policy, c, z), settings)
+                a, tau = operator_norms(LinearizedFlow(policy, c, z), settings, progress)
                 m, r = tube_curvature(policy, c, z, predicted, w, a, settings, progress)
                 ms.append(m.cpu().numpy())
                 rs.append(r.cpu().numpy())

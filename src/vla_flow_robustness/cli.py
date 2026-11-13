@@ -2,8 +2,8 @@
 
 import argparse
 import hashlib
-import json
 from dataclasses import asdict, replace
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -20,8 +20,11 @@ def parser():
     p.add_argument("--profile", choices=("libero_spatial", "libero_object", "droid"), default="libero_spatial")
     source = p.add_mutually_exclusive_group()
     source.add_argument("--perturbed-frame", type=Path, help="Second NPZ with the same state and instruction")
-    source.add_argument("--perturbation", choices=("brightness", "contrast", "noise", "blur", "saturation", "warp"))
-    p.add_argument("--strength", type=float, default=0.1, help="Perturbation strength; default brightness gain +10%%")
+    source.add_argument("--perturbation", nargs="+", choices=("brightness", "contrast", "noise", "blur", "saturation", "warp"))
+    level = p.add_mutually_exclusive_group()
+    level.add_argument("--strength", type=float, help="Perturbation strength (default: 0.1)")
+    level.add_argument("--delta-c", type=float, nargs="+", help="Target context norms; calibrate strength and sweep")
+    p.add_argument("--max-strength", type=float, help="Override the operator's strength search limit")
     p.add_argument("--camera", choices=("image", "wrist_image"), default="wrist_image")
     p.add_argument("--patch", type=int, nargs=4, metavar=("TOP", "LEFT", "HEIGHT", "WIDTH"),
                    help="Region in the 224x224 model image; default whole camera")
@@ -54,14 +57,23 @@ def main(argv=None):
             frame.check_visual_pair(other)
         if args.output.exists():
             raise ValueError(f"Output already exists: {args.output}; choose a new --output directory")
-        if not np.isfinite(args.strength) or args.strength < 0:
+        if args.strength is not None and (not np.isfinite(args.strength) or args.strength < 0):
             raise ValueError("strength must be finite and nonnegative")
+        if args.delta_c is not None and (not np.isfinite(args.delta_c).all() or min(args.delta_c) < 0
+                                         or len(set(args.delta_c)) != len(args.delta_c)):
+            raise ValueError("delta-c targets must be distinct, finite and nonnegative")
+        if args.max_strength is not None and (not np.isfinite(args.max_strength) or args.max_strength <= 0):
+            raise ValueError("max-strength must be finite and positive")
+        if args.max_strength is not None and args.delta_c is None:
+            raise ValueError("--max-strength requires --delta-c")
+        if args.perturbation and len(set(args.perturbation)) != len(args.perturbation):
+            raise ValueError("perturbation operators must be distinct")
         if args.patch:
             top, left, height, width = args.patch
             if min(top, left) < 0 or min(height, width) < 1 or top + height > 224 or left + width > 224:
                 raise ValueError("patch must lie within the 224x224 model image")
-        if other and (args.patch or args.strength != 0.1 or args.camera != "wrist_image"):
-            raise ValueError("--perturbed-frame supplies the perturbation; omit strength/camera/patch options")
+        if other and (args.patch or args.strength is not None or args.delta_c is not None or args.camera != "wrist_image"):
+            raise ValueError("--perturbed-frame supplies the perturbation; omit delta-c/strength/camera/patch options")
         if args.retention and not 1 <= args.components < min(args.retention_draws, settings.action_steps * settings.action_dim):
             raise ValueError("retention-draws and action dimension must exceed components >= 1")
     except (ValueError, OSError) as e:
@@ -70,11 +82,14 @@ def main(argv=None):
     import torch
     from huggingface_hub import snapshot_download
     from torch.nn.attention import SDPBackend, sdpa_kernel
+    from tqdm.auto import tqdm
 
     from .bound import estimate_bound, sample_actions
     from .models import exact_numerics, load_policy
     from .perturbations.patch_ops import apply_patch_op
+    from .results import save_result, save_sweep
     from .retention import ActionRegion, retention
+    from .sweeps import MAX_STRENGTH, match_strength
     from .transport import paired_rms, w2
 
     exact_numerics()
@@ -89,59 +104,90 @@ def main(argv=None):
     print(f"Loading {dataset} pi0.5 in float32", flush=True)
     policy = load_policy(checkpoint, device=args.device, n_action_steps=settings.action_steps, dataset=dataset)
     obs = frame.observe(policy, checkpoint, dataset)
-    if other:
-        perturbed = other.observe(policy, checkpoint, dataset)
-    else:
-        slot = ("image", "wrist_image").index(args.camera)
-        region = np.ones((224, 224), dtype=bool)
-        if args.patch:
-            region[:] = False
-            top, left, height, width = args.patch
-            region[top:top + height, left:left + width] = True
-        perturbed = apply_patch_op(obs, slot, region, args.perturbation or "brightness", args.strength,
-                                   seed=settings.direction_seed)
+    slot = ("image", "wrist_image").index(args.camera)
+    patch = np.ones((224, 224), dtype=bool)
+    if args.patch:
+        patch[:] = False
+        top, left, height, width = args.patch
+        patch[top:top + height, left:left + width] = True
     with torch.no_grad(), sdpa_kernel(SDPBackend.MATH):
-        context, context_prime = policy.context(obs), policy.context(perturbed)
-    dc = context.change(context_prime)
-    context_norm = float(torch.sqrt(sum(torch.sum(t.double()**2) for t in dc)))
+        context = policy.context(obs)
     noise = policy.noise(max(settings.first_order_draws, settings.empirical_draws), settings.noise_seed)
-    print(f"Context displacement: {context_norm:.6g}; calculating the numerical bound", flush=True)
-    result = estimate_bound(policy, context, dc, noise, settings, progress=lambda s: print(s, flush=True))
+    tqdm.write("Sampling shared clean actions")
     clean = sample_actions(policy, context, noise[:settings.empirical_draws], settings)
-    changed = sample_actions(policy, context_prime, noise[:settings.empirical_draws], settings)
-    report = {"kind": "numerical_estimate", "profile": args.profile, "settings": asdict(settings),
-              "checkpoint": str(checkpoint.resolve()), "requested_checkpoint": args.checkpoint,
-              "revision": args.revision, "checkpoint_config_sha256": file_hash(checkpoint / "config.json"),
-              "frame": str(args.frame.resolve()), "frame_sha256": frame_hash,
-              "perturbation": ({"frame": str(args.perturbed_frame.resolve()), "sha256": other_hash}
-                               if other else {"operator": args.perturbation or "brightness", "strength": args.strength,
-                                              "camera": args.camera, "patch": args.patch}),
-              "context_displacement": context_norm,
-              **{k: result[k] for k in ("bound", "first_order", "nonlinear", "residual_bound")},
-              "empirical_w2": w2(clean, changed), "paired_rms": paired_rms(clean, changed),
-              "torch_version": torch.__version__, "dtype": "float32", "device": args.device}
-    arrays = {k: v for k, v in result.items() if isinstance(v, np.ndarray)}
-    arrays.update(clean_actions=clean, perturbed_actions=changed, initial_noise=noise.cpu().numpy(),
-                  model_images=torch.cat(obs.images).cpu().numpy(),
-                  perturbed_model_images=torch.cat(perturbed.images).cpu().numpy())
+    metadata = {"kind": "numerical_estimate", "profile": args.profile, "settings": asdict(settings),
+                "checkpoint": str(checkpoint.resolve()), "requested_checkpoint": args.checkpoint,
+                "revision": args.revision, "checkpoint_config_sha256": file_hash(checkpoint / "config.json"),
+                "frame": str(args.frame.resolve()), "frame_sha256": frame_hash,
+                "torch_version": torch.__version__, "dtype": "float32", "device": args.device}
     if args.retention:
-        print("Sampling three independent clean sets for PCA/KDE, calibration and evaluation", flush=True)
+        tqdm.write("Sampling independent clean sets for PCA/KDE, calibration and evaluation")
         seeds = [settings.noise_seed + j for j in (1001, 1002, 1003)]
-        clouds = [sample_actions(policy, context, policy.noise(args.retention_draws, seed), settings) for seed in seeds]
-        perturbed_eval = sample_actions(policy, context_prime, policy.noise(args.retention_draws, seeds[-1]), settings)
-        region = ActionRegion.fit(clouds[0], clouds[1], components=args.components)
-        report["retention"] = {**retention(region, clouds[2], result["bound"], result["translation"],
-                                          result["residual_bound"], perturbed_eval),
-                               "draws_per_set": args.retention_draws, "seeds": seeds, "coverage": 0.95,
-                               "components": args.components}
-        arrays.update(fitting_actions=clouds[0], calibration_actions=clouds[1], evaluation_actions=clouds[2],
-                      perturbed_evaluation_actions=perturbed_eval, pca_mean=region.mean, pca_axes=region.axes)
-    if not all(np.isfinite(v).all() for v in arrays.values()):
-        raise FloatingPointError("Analysis produced nonfinite values; no result was written")
-    summary = json.dumps(report, indent=2, allow_nan=False) + "\n"
-    args.output.mkdir(parents=True, exist_ok=False)
-    np.savez_compressed(args.output / "samples.npz", **arrays)
-    (args.output / "summary.json").write_text(summary)
-    print(f"Numerical bound: {result['bound']:.6g}; empirical W2: {report['empirical_w2']:.6g}")
-    print(f"Wrote {args.output / 'summary.json'} and samples.npz")
+        clouds = [sample_actions(policy, context, policy.noise(args.retention_draws, seed), settings)
+                  for seed in tqdm(seeds, desc="Retention clean sets", unit="set")]
+        action_region = ActionRegion.fit(clouds[0], clouds[1], components=args.components)
+    operators = args.perturbation or ["brightness"]
+    sweeping = args.delta_c is not None or len(operators) > 1
+    all_entries = []
+    for operator in operators:
+        output = args.output / operator if len(operators) > 1 else args.output
+        entries = []
+        with tqdm(args.delta_c if args.delta_c is not None else [None],
+                  desc=operator if not other else "Supplied frame", unit="level") as bar:
+            def observe_strength(strength, operator=operator):
+                perturbed = (other.observe(policy, checkpoint, dataset) if other else
+                             apply_patch_op(obs, slot, patch, operator, strength, seed=settings.direction_seed))
+                with torch.no_grad(), sdpa_kernel(SDPBackend.MATH):
+                    cp = policy.context(perturbed)
+                dc = context.change(cp)
+                norm = float(torch.sqrt(sum(torch.sum(t.double()**2) for t in dc)))
+                return perturbed, cp, dc, norm
+
+            @cache
+            def measure(strength):
+                value = observe_strength(strength)[-1]
+                bar.set_postfix_str(f"calibrating: measured Δc={value:.4g}")
+                return value
+
+            for target in bar:
+                strength = 0.1 if args.strength is None else args.strength
+                if target is not None:
+                    bar.set_description(f"{operator}: target Δc={target:g}")
+                    strength = match_strength(measure, target, args.max_strength or MAX_STRENGTH[operator])
+                perturbed, context_prime, dc, context_norm = observe_strength(strength)
+                result = estimate_bound(policy, context, dc, noise, settings, progress=bar.set_postfix_str)
+                bar.set_postfix_str("sampling perturbed actions")
+                changed = sample_actions(policy, context_prime, noise[:settings.empirical_draws], settings)
+                report = {**metadata, "target_delta_c": target, "context_displacement": context_norm,
+                          "perturbation": ({"frame": str(args.perturbed_frame.resolve()), "sha256": other_hash,
+                                            "camera": args.camera} if other else
+                                           {"operator": operator, "strength": strength, "camera": args.camera,
+                                            "patch": args.patch, "seed": settings.direction_seed}),
+                          **{k: result[k] for k in ("bound", "first_order", "nonlinear", "residual_bound")},
+                          "empirical_w2": w2(clean, changed), "paired_rms": paired_rms(clean, changed)}
+                arrays = {k: v for k, v in result.items() if isinstance(v, np.ndarray)}
+                arrays.update(clean_actions=clean, perturbed_actions=changed, initial_noise=noise.cpu().numpy(),
+                              model_images=torch.cat(obs.images).cpu().numpy(),
+                              perturbed_model_images=torch.cat(perturbed.images).cpu().numpy(), patch_mask=patch)
+                if args.retention:
+                    bar.set_postfix_str("evaluating action retention")
+                    perturbed_eval = sample_actions(policy, context_prime,
+                                                    policy.noise(args.retention_draws, seeds[-1]), settings)
+                    report["retention"] = {**retention(action_region, clouds[2], result["bound"], result["translation"],
+                                                      result["residual_bound"], perturbed_eval),
+                                           "draws_per_set": args.retention_draws, "seeds": seeds,
+                                           "coverage": 0.95, "components": args.components}
+                    arrays.update(fitting_actions=clouds[0], calibration_actions=clouds[1], evaluation_actions=clouds[2],
+                                  perturbed_evaluation_actions=perturbed_eval,
+                                  pca_mean=action_region.mean, pca_axes=action_region.axes)
+                directory = output / f"dc_{np.format_float_positional(target, trim='-')}" if target is not None else output
+                save_result(directory, report, arrays)
+                entries.append((directory, report))
+                all_entries.append((directory, report))
+                if sweeping:
+                    save_sweep(output, entries)
+                bar.set_postfix_str(f"Δc={context_norm:.4g}, bound={result['bound']:.4g}, W2={report['empirical_w2']:.4g}")
+        if len(operators) > 1:
+            save_sweep(args.output, all_entries, previews=False)
+    tqdm.write(f"Saved data and images to {args.output}")
     return 0

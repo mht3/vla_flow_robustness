@@ -12,18 +12,20 @@ license = "MIT"
 dependencies = [
     "numpy>=2.0,<2.3", "scipy>=1.14,<2", "torch==2.7.*", "torchvision==0.22.*",
     "lerobot[pi]==0.6.1", "transformers>=5.5,<5.6", "huggingface_hub", "sentencepiece>=0.2,<0.3",
+    "matplotlib>=3.9,<4", "pillow", "tqdm>=4.66",
 ]
 
 [project.optional-dependencies]
 gui = [
     "lerobot[libero]==0.6.1", "torchcodec==0.3.0", "mujoco>=3.6,<3.9",
     "viser>=1.1,<2", "mjviser>=0.0.14,<0.1", "trimesh>=4.8.3,<5",
-    "matplotlib>=3.9,<4", "pyyaml", "pillow", "opencv-python-headless>=4.9,<4.14",
+    "pyyaml", "opencv-python-headless>=4.9,<4.14",
 ]
 dev = ["pytest>=8", "ruff"]
 
 [project.scripts]
 vla-analyze = "vla_flow_robustness.cli:main"
+vla-setup-libero = "vla_flow_robustness.gui.setup:main"
 vla-gui = "vla_flow_robustness.gui.__main__:main"
 
 [project.urls]
