@@ -3,17 +3,13 @@
 Official code for **Robustness Margins for Local Visual Perturbations in
 Vision-Language-Action Policies with Flow Matching** (ICLR 2027).
 
-[Project page](https://mht3.github.io/vla-flow-robustness/) · [arXiv](https://arxiv.org/abs/2612.47505)
+[Project page](https://mht3.github.io/vla-flow-robustness/)
 
-Given one observation and a visual perturbation, calculate the numerical
-Wasserstein-2 bound (Theorem 1) and clean-action retention estimates (Theorem 2
-and Corollary 1). The interactive LIBERO viewer lets you explore perturbations.
+Given one observation and a visual perturbation, calculate the numerical Wasserstein-2 bound (Theorem 1) and clean-action retention estimates (Theorem 2 and Corollary 1). The interactive LIBERO viewer lets you explore perturbations.
 
 [![Figure 1: shared-noise clean and perturbed flows, the first-order prediction, and the bounding tube.](docs/assets/figure1.png)](https://arxiv.org/pdf/2612.47505#page=2)
 
-**Figure 1.** Clean and perturbed conditioning share the same initial noise.
-The yellow dashed curve gives the first-order prediction; the green tube bounds
-the nonlinear deviation, leading to a bound on the shift in the action distribution.
+**Figure 1.** Clean and perturbed conditioning share the same initial noise. The yellow dashed curve gives the first-order prediction; the green tube bounds the nonlinear deviation, leading to a bound on the shift in the action distribution.
 
 ## Setup
 
