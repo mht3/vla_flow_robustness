@@ -1,14 +1,15 @@
 # Robustness Margins for Flow-Matching VLA Policies
 
 Official code for **Robustness Margins for Local Visual Perturbations in
-Vision–Language–Action Policies with Flow Matching** (under review at ICLR 2027).
-[Read the paper](paper/VLA_Robustness_Margins_ICLR_2027.pdf).
+Vision-Language-Action Policies with Flow Matching** (ICLR 2027).
+
+[Project page](https://mht3.github.io/vla-flow-robustness/) · [arXiv](https://arxiv.org/abs/2612.47505)
 
 Given one observation and a visual perturbation, calculate the numerical
 Wasserstein-2 bound (Theorem 1) and clean-action retention estimates (Theorem 2
 and Corollary 1). The interactive LIBERO viewer lets you explore perturbations.
 
-[![Figure 1: shared-noise clean and perturbed flows, the first-order prediction, and the bounding tube.](docs/assets/figure1.png)](paper/VLA_Robustness_Margins_ICLR_2027.pdf#page=2)
+[![Figure 1: shared-noise clean and perturbed flows, the first-order prediction, and the bounding tube.](docs/assets/figure1.png)](https://arxiv.org/pdf/2612.47505#page=2)
 
 **Figure 1.** Clean and perturbed conditioning share the same initial noise.
 The yellow dashed curve gives the first-order prediction; the green tube bounds
@@ -209,16 +210,16 @@ and GUI measurements (simulator tests skip if GUI dependencies are absent).
 
 ## Citation
 
-If you use this code in your research, please cite the software repository:
+If you use this work, please cite our paper.
 
 ```bibtex
-@misc{taylor2026vlaflowrobustness,
-  author       = {Taylor, Matthew and Yu, Hongzhan and Gao, Sicun},
-  title        = {{VLA Flow Robustness}: Code for Robustness Margins for Flow-Matching VLA Policies},
-  year         = {2026},
-  howpublished = {GitHub repository},
-  url          = {https://github.com/mht3/vla_flow_robustness}
+@misc{taylor2026robustnessmarginslocalvisual,
+  title={Robustness Margins for Local Visual Perturbations in Vision-Language-Action Policies with Flow Matching},
+  author={Matthew H. Taylor and Hongzhan Yu and Sicun Gao},
+  year={2026},
+  eprint={2612.47505},
+  archivePrefix={arXiv},
+  primaryClass={cs.RO},
+  url={https://arxiv.org/abs/2612.47505},
 }
 ```
-
-An arXiv citation for the paper will be added when available.
